@@ -31,3 +31,9 @@ data/processed/
 .vscode/
 .DS_Store
 Thumbs.db
+
+
+# Application database and local sensitive user files
+app/data/
+app/users.json
+app/users.json.bak
