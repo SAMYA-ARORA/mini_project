@@ -332,7 +332,15 @@ The main project structure is:
 ```text
 mini_project/
 │
+├── .streamlit/
+│   └── config.toml
+│
 ├── app/
+│   ├── assets/
+│   │   └── turbofan_bg.svg
+│   ├── dashboard.py
+│   ├── database.py
+│   └── requirements_ui.txt
 │
 ├── data/
 │   ├── raw/
@@ -488,6 +496,43 @@ For the controlled model comparison, open:
 
 Run the notebook cells in order.
 
+### Step 7: Launch the Streamlit Decision-Support Dashboard
+
+The project includes a role-based Streamlit dashboard (`app/dashboard.py`) backed by SQLite (`app/database.py`) using the pinned 14-sensor LSTM model (`models/lstm_14sensor_fair_fd001_seed42.keras`) and scaler (`models/scaler_14sensor_fair_fd001.pkl`).
+
+On Windows PowerShell:
+
+```powershell
+$env:PYTHONPATH="."
+.\.venv\Scripts\python.exe -m streamlit run app\dashboard.py
+```
+
+On macOS/Linux:
+
+```bash
+PYTHONPATH=. streamlit run app/dashboard.py
+```
+
+**First-Run Authentication Setup:**
+- Local SQLite databases (`app/data/app.db`) and legacy credential files (`app/users.json`) are excluded from version control.
+- On a fresh clone with zero **Fleet Manager** accounts in SQLite, the login gateway automatically presents a one-time **Initial Fleet Manager Bootstrap** form to create the primary administrator account.
+- Once a Fleet Manager exists, bootstrap is permanently disabled. Public registration creates **Field Technician** accounts only; additional Fleet Managers can only be created or elevated by an authenticated Fleet Manager.
+
+### Step 8: Run the Automated Test Suite
+
+On Windows PowerShell:
+
+```powershell
+$env:PYTHONPATH="."
+.\.venv\Scripts\pytest.exe -v
+```
+
+On macOS/Linux:
+
+```bash
+PYTHONPATH=. pytest -v
+```
+
 ## 17. Limitations
 
 - The project uses simulated turbofan engine data rather than live aircraft sensor data.
@@ -505,7 +550,6 @@ Possible future improvements include:
 - Comparing BiLSTM, GRU, and CNN-LSTM architectures.
 - Hyperparameter tuning.
 - Testing additional window sizes.
-- Developing a user interface for entering sensor readings and displaying RUL predictions.
 - Exploring explainable AI methods to understand sensor contributions.
 - Evaluating the system on additional datasets.
 

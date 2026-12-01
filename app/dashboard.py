@@ -9,24 +9,33 @@ import pandas as pd
 import streamlit as st
 
 from app.database import (
+    acknowledge_alert,
     add_inspection_note,
     authenticate_user,
+    create_alert,
     create_fleet_manager_by_admin,
     create_initial_manager_atomic,
+    create_manager_invite,
     create_technician_account,
+    create_technician_by_admin,
     delete_inspection_note_by_manager,
     delete_user_account,
     elevate_user_role,
+    get_alerts_with_ack_summary,
     get_audit_trail,
     get_db_connection,
     get_inspection_notes,
     get_migration_status,
+    get_technician_alerts,
     get_thresholds,
     hash_password,
     init_db_schema,
     is_manager_bootstrap_eligible,
     list_all_users,
+    list_manager_invites,
     preserve_legacy_files,
+    register_manager_with_invite,
+    revoke_manager_invite,
     run_legacy_migration,
     set_thresholds,
     validate_password_strength,
@@ -104,7 +113,7 @@ st.set_page_config(
     page_title="Turbofan RUL Decision-Support Platform | C-MAPSS FD001",
     page_icon="✈️",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="auto",
 )
 
 if "ui_theme" not in st.session_state:
@@ -112,9 +121,11 @@ if "ui_theme" not in st.session_state:
 if "auth_user" not in st.session_state:
     st.session_state.auth_user = None
 if "tech_nav" not in st.session_state:
-    st.session_state.tech_nav = "Unit Diagnostic Workstation"
+    st.session_state.tech_nav = "Engine Diagnostics"
 if "mgr_nav" not in st.session_state:
-    st.session_state.mgr_nav = "Fleet Overview & Priority Queue"
+    st.session_state.mgr_nav = "Fleet Overview"
+if "selected_engine_id" not in st.session_state:
+    st.session_state.selected_engine_id = 1
 
 
 def load_background_asset() -> Tuple[str, str]:
@@ -138,91 +149,83 @@ def load_background_asset() -> Tuple[str, str]:
 
 THEME_TOKENS = {
     "dark": {
-        "bg_app": "#06090e",
-        "bg_card": "rgba(11, 15, 23, 0.84)",
-        "bg_auth_card": "rgba(10, 15, 26, 0.82)",
-        "bg_surface": "#0f172a",
-        "bg_input": "#111827",
+        "bg_app": "#0b1120",
+        "bg_sidebar": "#0f172a",
+        "bg_card": "#111827",
+        "bg_auth_card": "rgba(17, 24, 39, 0.94)",
+        "bg_surface": "#1e293b",
+        "bg_input": "#0f172a",
         "bg_hover": "#1e293b",
-        "text_primary": "#f0f6fc",
+        "text_primary": "#f1f5f9",
         "text_secondary": "#cbd5e1",
         "text_muted": "#94a3b8",
-        "accent": "#00e5ff",
-        "accent_alt": "#38bdf8",
-        "accent_text": "#031525",
-        "border": "rgba(56, 189, 248, 0.18)",
-        "border_input": "rgba(56, 189, 248, 0.32)",
-        "shadow": "0 8px 28px rgba(0, 0, 0, 0.48)",
-        "low_bg": "rgba(255, 59, 48, 0.14)",
-        "low_fg": "#ff6b6b",
-        "low_border": "#ff3b30",
-        "adv_bg": "rgba(255, 149, 0, 0.14)",
-        "adv_fg": "#ffb84d",
-        "adv_border": "#ff9500",
-        "nom_bg": "rgba(0, 230, 118, 0.14)",
-        "nom_fg": "#34d399",
-        "nom_border": "#00e676",
-        "banner_bg": "rgba(15, 23, 42, 0.72)",
-        "login_scrim": "linear-gradient(135deg, rgba(4, 7, 13, 0.68) 0%, rgba(9, 17, 30, 0.56) 100%)",
-        "app_scrim": "radial-gradient(circle at 50% 15%, rgba(15, 23, 42, 0.78) 0%, rgba(6, 9, 14, 0.96) 75%, #030508 100%)",
-        "nav_bg": "rgba(11, 15, 23, 0.88)",
-        "nav_active_bg": "rgba(0, 229, 255, 0.16)",
+        "accent": "#3b82f6",
+        "accent_alt": "#60a5fa",
+        "accent_text": "#ffffff",
+        "border": "#1e293b",
+        "border_input": "#334155",
+        "shadow": "0 1px 3px rgba(0, 0, 0, 0.35)",
+        "low_bg": "rgba(239, 68, 68, 0.14)",
+        "low_fg": "#f87171",
+        "low_border": "#ef4444",
+        "adv_bg": "rgba(245, 158, 11, 0.14)",
+        "adv_fg": "#fbbf24",
+        "adv_border": "#f59e0b",
+        "nom_bg": "rgba(34, 197, 94, 0.14)",
+        "nom_fg": "#4ade80",
+        "nom_border": "#22c55e",
+        "banner_bg": "#111827",
+        "login_scrim": "linear-gradient(135deg, rgba(11, 17, 32, 0.78) 0%, rgba(15, 23, 42, 0.72) 100%)",
+        "nav_bg": "#111827",
+        "nav_active_bg": "rgba(59, 130, 246, 0.16)",
     },
     "light": {
-        "bg_app": "#f4f7fb",
-        "bg_card": "rgba(255, 255, 255, 0.96)",
-        "bg_auth_card": "rgba(255, 255, 255, 0.92)",
-        "bg_surface": "#ffffff",
+        "bg_app": "#f8fafc",
+        "bg_sidebar": "#ffffff",
+        "bg_card": "#ffffff",
+        "bg_auth_card": "#ffffff",
+        "bg_surface": "#f1f5f9",
         "bg_input": "#ffffff",
         "bg_hover": "#e2e8f0",
         "text_primary": "#0f172a",
         "text_secondary": "#334155",
-        "text_muted": "#475569",
-        "accent": "#0284c7",
-        "accent_alt": "#0369a1",
+        "text_muted": "#64748b",
+        "accent": "#2563eb",
+        "accent_alt": "#1d4ed8",
         "accent_text": "#ffffff",
-        "border": "#cbd5e1",
-        "border_input": "#94a3b8",
-        "shadow": "0 4px 18px rgba(15, 23, 42, 0.08)",
+        "border": "#e2e8f0",
+        "border_input": "#cbd5e1",
+        "shadow": "0 1px 3px rgba(15, 23, 42, 0.06)",
         "low_bg": "#fef2f2",
         "low_fg": "#b91c1c",
         "low_border": "#dc2626",
         "adv_bg": "#fffbeb",
         "adv_fg": "#b45309",
         "adv_border": "#d97706",
-        "nom_bg": "#ecfdf5",
-        "nom_fg": "#047857",
-        "nom_border": "#059669",
-        "banner_bg": "#e0f2fe",
-        "login_scrim": "linear-gradient(135deg, rgba(241, 245, 249, 0.76) 0%, rgba(226, 232, 240, 0.66) 100%)",
-        "app_scrim": "linear-gradient(180deg, #f8fafc 0%, #eff4fa 100%)",
+        "nom_bg": "#f0fdf4",
+        "nom_fg": "#15803d",
+        "nom_border": "#16a34a",
+        "banner_bg": "#eff6ff",
+        "login_scrim": "linear-gradient(135deg, rgba(248, 250, 252, 0.90) 0%, rgba(241, 245, 249, 0.88) 100%)",
         "nav_bg": "#ffffff",
-        "nav_active_bg": "#e0f2fe",
+        "nav_active_bg": "#eff6ff",
     },
 }
 
 
 def apply_theme_css(is_authenticated: bool) -> Dict[str, str]:
-    """Injects theme-calibrated CSS for Dark Aerospace or Light Laboratory mode."""
+    """Injects theme-calibrated CSS for clean Light and Dark modes."""
     t = THEME_TOKENS[st.session_state.ui_theme]
     bg_b64, bg_mime = load_background_asset()
 
-    if not is_authenticated and bg_b64:
+    # Use subtle turbofan schematic on Dark Login only; keep Light Mode & workspace clean and distraction-free
+    if not is_authenticated and bg_b64 and st.session_state.ui_theme == "dark":
         app_bg_css = (
             f"background-image: {t['login_scrim']}, url('data:{bg_mime};base64,{bg_b64}');"
             "background-size: cover; background-position: center center; background-attachment: fixed;"
         )
-    elif is_authenticated and bg_b64:
-        if st.session_state.ui_theme == "dark":
-            scrim = "linear-gradient(135deg, rgba(6, 9, 14, 0.90) 0%, rgba(6, 9, 14, 0.94) 100%)"
-        else:
-            scrim = "linear-gradient(135deg, rgba(244, 247, 251, 0.90) 0%, rgba(236, 243, 250, 0.94) 100%)"
-        app_bg_css = (
-            f"background-image: {scrim}, url('data:{bg_mime};base64,{bg_b64}');"
-            "background-size: cover; background-position: center center; background-attachment: fixed;"
-        )
     else:
-        app_bg_css = f"background-image: {t['app_scrim']};"
+        app_bg_css = f"background-color: {t['bg_app']}; background-image: none;"
 
     st.markdown(
         f"""
@@ -325,6 +328,25 @@ def apply_theme_css(is_authenticated: bool) -> Dict[str, str]:
             color: {t['accent_text']} !important;
             border-color: {t['accent']} !important;
         }}
+        div[data-testid="stFormSubmitButton"] > button[kind="primaryFormSubmit"]:hover,
+        .stButton > button[kind="primary"]:hover {{
+            background-color: {t['accent_alt']} !important;
+            color: {t['accent_text']} !important;
+            border-color: {t['accent_alt']} !important;
+        }}
+
+        /* Sidebar Navigation Surface */
+        section[data-testid="stSidebar"] {{
+            background-color: {t['bg_sidebar']} !important;
+            border-right: 1px solid {t['border']} !important;
+        }}
+        section[data-testid="stSidebar"] .stButton > button {{
+            justify-content: flex-start !important;
+            text-align: left !important;
+            padding: 10px 14px !important;
+            font-size: 13.5px !important;
+            border-radius: 8px !important;
+        }}
 
         /* Tabs (Auth Gateway) */
         div[data-baseweb="tab-list"] {{
@@ -342,39 +364,6 @@ def apply_theme_css(is_authenticated: bool) -> Dict[str, str]:
         div[data-baseweb="tab"][aria-selected="true"] {{
             background: {t['nav_active_bg']} !important;
             color: {t['accent']} !important;
-        }}
-
-        /* Horizontal Pill Navigation Bar (Authenticated Portals) */
-        div[data-testid="stRadio"] > div[role="radiogroup"] {{
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: wrap !important;
-            gap: 8px !important;
-            background: {t['nav_bg']} !important;
-            border: 1px solid {t['border']} !important;
-            border-radius: 10px !important;
-            padding: 6px 8px !important;
-            margin-bottom: 18px !important;
-            box-shadow: {t['shadow']} !important;
-        }}
-        div[data-testid="stRadio"] label[data-baseweb="radio"] {{
-            background: transparent !important;
-            padding: 8px 16px !important;
-            border-radius: 8px !important;
-            margin: 0 !important;
-            cursor: pointer !important;
-            border: 1px solid transparent !important;
-        }}
-        div[data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child {{
-            display: none !important;
-        }}
-        div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) {{
-            background: {t['nav_active_bg']} !important;
-            border-color: {t['accent']} !important;
-        }}
-        div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) p {{
-            color: {t['accent']} !important;
-            font-weight: 700 !important;
         }}
 
         /* Top Command Navbar */
@@ -809,95 +798,192 @@ if st.session_state.auth_user is None:
                         except Exception as e:
                             st.error(f"Bootstrap Failed: {e}")
 
-        # MODE B: STANDARD SIGN IN & TECHNICIAN REGISTRATION
+        # MODE B: STANDARD SIGN IN & SIGN UP
         else:
-            tab_signin, tab_register = st.tabs(["Sign In", "Technician Registration"])
+            tab_signin, tab_signup = st.tabs(["Sign In", "Sign Up"])
 
             with tab_signin:
                 with st.form("signin_form"):
-                    u_name = st.text_input("Username", placeholder="Enter username")
-                    u_pass = st.text_input("Password", type="password", placeholder="Enter password")
-                    btn_login = st.form_submit_button("Authenticate", type="primary", use_container_width=True)
+                    u_name = st.text_input("Username", placeholder="Enter your username")
+                    u_pass = st.text_input("Password", type="password", placeholder="Enter your password")
+                    btn_login = st.form_submit_button("Sign In", type="primary", use_container_width=True)
 
                     if btn_login:
                         user_record = authenticate_user(u_name, u_pass)
                         if user_record:
                             st.session_state.auth_user = user_record
+                            st.session_state.tech_nav = "Engine Diagnostics"
+                            st.session_state.mgr_nav = "Fleet Overview"
                             st.rerun()
                         else:
                             st.error("Authentication failed: Invalid username or password.")
 
-            with tab_register:
-                st.caption(
-                    "Public registration creates **Field Technician** accounts only. "
-                    "Additional Fleet Manager accounts must be created or elevated by an existing Fleet Manager."
+            with tab_signup:
+                account_type = st.radio(
+                    "Account Type",
+                    ["Technician", "Manager"],
+                    horizontal=True,
+                    key="signup_account_type",
                 )
-                with st.form("reg_form"):
-                    r_fullname = st.text_input("Full Name", placeholder="e.g. Field Engineer")
-                    r_username = st.text_input("Username", placeholder="Choose username")
+                if account_type == "Technician":
+                    st.caption("Open registration for Field Technician accounts.")
+                else:
+                    st.caption(
+                        "Manager registration requires a valid single-use invitation code issued by an existing Fleet Manager."
+                    )
+
+                with st.form("signup_form"):
+                    r_fullname = st.text_input("Full Name", placeholder="e.g. Samya Arora")
+                    r_username = st.text_input("Username", placeholder="Choose a username")
                     r_password = st.text_input("Password", type="password", placeholder="Minimum 12 characters")
                     r_password_confirm = st.text_input("Confirm Password", type="password", placeholder="Re-enter password")
+                    r_invite_code = ""
+                    if account_type == "Manager":
+                        r_invite_code = st.text_input(
+                            "Manager Invitation Code",
+                            type="password",
+                            placeholder="Enter invitation code from an existing Manager",
+                        )
                     render_password_policy_notice()
                     btn_reg = st.form_submit_button(
-                        "Register Field Technician Account", type="primary", use_container_width=True
+                        f"Create {account_type} Account", type="primary", use_container_width=True
                     )
 
                     if btn_reg:
                         pw_errors = format_password_errors(r_password, r_password_confirm)
                         if not r_username.strip() or not r_password or not r_fullname.strip():
-                            st.error("All registration fields are required.")
+                            st.error("Full Name, Username, and Password are required.")
                         elif pw_errors:
                             for err in pw_errors:
                                 st.error(err)
+                        elif account_type == "Manager" and not r_invite_code.strip():
+                            st.error("A valid Manager Invitation Code is required for Manager accounts.")
                         else:
                             try:
-                                pw_hash, salt_hex = hash_password(r_password)
-                                create_technician_account(
-                                    username=r_username,
-                                    password_hash=pw_hash,
-                                    salt_hex=salt_hex,
-                                    full_name=r_fullname,
-                                )
-                                st.success("Technician account created successfully! Please sign in.")
+                                if account_type == "Technician":
+                                    pw_hash, salt_hex = hash_password(r_password)
+                                    create_technician_account(
+                                        username=r_username,
+                                        password_hash=pw_hash,
+                                        salt_hex=salt_hex,
+                                        full_name=r_fullname,
+                                    )
+                                    st.success("Technician account created! You can now Sign In.")
+                                else:
+                                    register_manager_with_invite(
+                                        username=r_username,
+                                        password=r_password,
+                                        full_name=r_fullname,
+                                        invite_code=r_invite_code,
+                                    )
+                                    st.success("Fleet Manager account created! You can now Sign In.")
                             except Exception as reg_err:
-                                st.error(f"Registration error: {reg_err}")
+                                st.error(f"Sign Up error: {reg_err}")
 
     st.stop()
 
 
 # -----------------------------------------------------------------------------
-# AUTHENTICATED APPLICATION: UNIFIED COMMAND NAVBAR
+# AUTHENTICATED APPLICATION: COMPACT HEADER & SIDEBAR NAVIGATION
 # -----------------------------------------------------------------------------
 current_user = st.session_state.auth_user
 role_pill_cls = "status-nominal" if current_user["role"] == "Fleet Manager" else "status-advisory"
 
-nav_left, nav_theme, nav_logout = st.columns([7.4, 1.4, 1.2])
-with nav_left:
+with st.sidebar:
     st.markdown(
         f"""
-        <div class="command-navbar">
-            <div class="command-title-box">
-                <h1>Turbofan RUL Decision-Support Platform</h1>
-                <p>Simulated Run-to-Failure Analysis • NASA C-MAPSS FD001 Benchmark</p>
+        <div style="padding: 4px 2px 12px 2px; border-bottom: 1px solid {theme['border']}; margin-bottom: 14px;">
+            <div style="font-size: 14px; font-weight: 700; color: {theme['text_primary']};">
+                C-MAPSS FD001
             </div>
-            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-                <span style="font-size: 13px; color: {theme['text_secondary']};">
-                    Signed in as <strong>{current_user['full_name']}</strong>
-                </span>
-                <span class="status-pill {role_pill_cls}">{current_user['role']}</span>
+            <div style="font-size: 11px; color: {theme['text_muted']}; margin-top: 2px;">
+                Predictive Maintenance
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
-with nav_theme:
-    st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
-    theme_btn_label = "☀️ Light Mode" if st.session_state.ui_theme == "dark" else "🌙 Dark Mode"
-    if st.button(theme_btn_label, key="nav_theme_toggle", use_container_width=True):
+
+    if current_user["role"] == "Field Technician":
+        tech_alerts = get_technician_alerts(current_user["username"])
+        unread_count = sum(1 for a in tech_alerts if not a["is_acknowledged"])
+        nav_items = [
+            ("Engine Diagnostics", "Engine Diagnostics"),
+            ("Notifications", f"Notifications ({unread_count})" if unread_count > 0 else "Notifications"),
+            ("Inspection Logbook", "Inspection Logbook"),
+            ("Research SOP", "Research SOP"),
+        ]
+        if st.session_state.tech_nav not in [k for k, _ in nav_items]:
+            st.session_state.tech_nav = "Engine Diagnostics"
+        for key_name, label in nav_items:
+            is_active = st.session_state.tech_nav == key_name
+            if st.button(
+                label,
+                key=f"sb_tech_{key_name}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state.tech_nav = key_name
+                st.rerun()
+    elif current_user["role"] == "Fleet Manager":
+        nav_items = [
+            ("Fleet Overview", "Fleet Overview"),
+            ("Engine Diagnostics", "Engine Diagnostics"),
+            ("Alert Center", "Alert Center"),
+            ("Inspection Logbook", "Inspection Logbook"),
+            ("User Management", "User Management"),
+            ("Model Evaluation", "Model Evaluation"),
+        ]
+        if st.session_state.mgr_nav not in [k for k, _ in nav_items]:
+            st.session_state.mgr_nav = "Fleet Overview"
+        for key_name, label in nav_items:
+            is_active = st.session_state.mgr_nav == key_name
+            if st.button(
+                label,
+                key=f"sb_mgr_{key_name}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state.mgr_nav = key_name
+                st.rerun()
+
+    st.markdown("<div style='height: 16px;'></div>", unsafe_allow_html=True)
+    st.caption(f"Signed in: **{current_user['username']}** ({current_user['role']})")
+
+# Compact Top Header
+hdr_left, hdr_right_user, hdr_theme, hdr_logout = st.columns([5.2, 2.6, 1.2, 1.0])
+with hdr_left:
+    st.markdown(
+        f"""
+        <div style="padding: 4px 0;">
+            <div style="font-size: 19px; font-weight: 700; color: {theme['text_primary']}; line-height: 1.2;">
+                Turbofan RUL Decision-Support Platform
+            </div>
+            <div style="font-size: 11px; color: {theme['text_muted']}; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 2px;">
+                Simulated NASA C-MAPSS FD001 Benchmark
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with hdr_right_user:
+    st.markdown(
+        f"""
+        <div style="text-align: right; padding-top: 4px;">
+            <span style="font-size: 13px; color: {theme['text_secondary']}; margin-right: 8px;">
+                <strong>{current_user['full_name']}</strong>
+            </span>
+            <span class="status-pill {role_pill_cls}">{current_user['role']}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with hdr_theme:
+    theme_btn_label = "Light" if st.session_state.ui_theme == "dark" else "Dark"
+    if st.button(f"Theme: {theme_btn_label}", key="nav_theme_toggle", use_container_width=True):
         st.session_state.ui_theme = "light" if st.session_state.ui_theme == "dark" else "dark"
         st.rerun()
-with nav_logout:
-    st.markdown("<div style='height: 14px;'></div>", unsafe_allow_html=True)
+with hdr_logout:
     if st.button("Sign Out", key="btn_logout", use_container_width=True):
         st.session_state.auth_user = None
         st.rerun()
@@ -913,159 +999,183 @@ st.markdown(
 )
 
 
-# =============================================================================
-# ROLE 1: FIELD TECHNICIAN PORTAL
-# =============================================================================
-if current_user["role"] == "Field Technician":
-    tech_section = st.radio(
-        "Technician Navigation",
-        [
-            "Unit Diagnostic Workstation",
-            "Research SOP & Methodology",
-            "Inspection Logbook",
-        ],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="tech_nav",
-    )
-
-    if tech_section == "Unit Diagnostic Workstation":
-        col_select, col_info = st.columns([2, 3])
-        with col_select:
-            selected_unit = st.selectbox(
-                "Select Simulated Engine Unit:",
-                options=list(range(1, 101)),
-                index=0,
-                format_func=lambda x: f"Simulated Unit #{x:03d}",
-            )
-        with col_info:
-            st.markdown(
-                f"""
-                <div style="background: {theme['bg_card']}; padding: 12px 16px; border-radius: 8px; border: 1px solid {theme['border']}; font-size: 12px; color: {theme['text_secondary']};">
-                    <strong>Active Architecture:</strong> Pinned 14-Sensor LSTM (Seed 42)<br>
-                    <strong>Sequence Window:</strong> Final 30 sequential cycles of observed telemetry
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-        unit_rows = fleet_test_df[fleet_test_df["unit_id"] == selected_unit].sort_values("cycle")
-        observed_cycles = int(unit_rows["cycle"].max())
-        window_raw_df = unit_rows.iloc[-WINDOW_SIZE:][list(VERIFIED_SENSOR_NAMES)]
-
-        scaled_input = ml_scaler.transform(window_raw_df).reshape(1, WINDOW_SIZE, EXPECTED_SENSOR_COUNT)
-        pred_rul_raw = float(ml_model.predict(scaled_input, verbose=0)[0, 0])
-        predicted_rul = max(0.0, pred_rul_raw)
-        actual_benchmark_rul = float(true_ruls[selected_unit - 1])
-        error = predicted_rul - actual_benchmark_rul
-        nasa_phm_score = calculate_nasa_phm_score(error)
-
-        cat_title, cat_pill, cat_panel, cat_advisory = classify_rul(
-            predicted_rul, low_threshold, advisory_threshold
+def map_health_status(rul: float, low_t: float, adv_t: float) -> Tuple[str, str, str, str]:
+    """Maps RUL thresholds to consistent Healthy (Green), Warning (Amber), Critical (Red)."""
+    if rul <= low_t:
+        return (
+            "Critical",
+            "status-low",
+            "panel-low",
+            f"Predicted RUL is at or below {low_t:.0f} cycles. Prioritize diagnostic review.",
+        )
+    elif rul <= adv_t:
+        return (
+            "Warning",
+            "status-advisory",
+            "panel-advisory",
+            f"Predicted RUL is between {low_t:.0f} and {adv_t:.0f} cycles. Progressive degradation indicated.",
+        )
+    else:
+        return (
+            "Healthy",
+            "status-nominal",
+            "panel-nominal",
+            f"Predicted RUL is above {adv_t:.0f} cycles. Telemetry within nominal operating horizon.",
         )
 
-        st.markdown("<br>", unsafe_allow_html=True)
 
-        k1, k2, k3, k4 = st.columns(4)
-        with k1:
-            st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Predicted RUL</div>
-                    <div class="kpi-value">{predicted_rul:.1f}</div>
-                    <div class="kpi-subtext">Estimated Cycles Remaining</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with k2:
-            st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Actual Benchmark RUL</div>
-                    <div class="kpi-value" style="color: {theme['text_secondary']};">{actual_benchmark_rul:.0f}</div>
-                    <div class="kpi-subtext">Official RUL_FD001 Label</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with k3:
-            v_color = (
-                theme["nom_fg"]
-                if abs(error) <= 5.0
-                else (theme["adv_fg"] if abs(error) <= 15.0 else theme["low_fg"])
-            )
-            st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Prediction Error (d)</div>
-                    <div class="kpi-value" style="color: {v_color};">{error:+.1f}</div>
-                    <div class="kpi-subtext">{"Late (Conservative Risk)" if error > 0 else "Early (Safe Inspection)"}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with k4:
-            st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Observed Cycles</div>
-                    <div class="kpi-value" style="color: {theme['text_primary']};">{observed_cycles}</div>
-                    <div class="kpi-subtext">Window: Last 30 Cycles</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+def render_engine_diagnostics_view(allow_note_entry: bool) -> None:
+    """Shared Individual Engine Diagnostics view for both Technicians and Managers (all 100 engines)."""
+    st.markdown("### Engine Diagnostics")
+    st.caption(
+        "Inspect predicted Remaining Useful Life (RUL), latest cycle telemetry across all 14 sensors, "
+        "and recorded inspection history for any of the 100 simulated FD001 benchmark engines."
+    )
 
+    default_idx = max(0, min(99, int(st.session_state.get("selected_engine_id", 1)) - 1))
+    col_select, col_info = st.columns([2, 3])
+    with col_select:
+        selected_unit = st.selectbox(
+            "Select Engine Unit (1–100):",
+            options=list(range(1, 101)),
+            index=default_idx,
+            format_func=lambda x: f"Engine #{x:03d}",
+            key="diag_engine_selector",
+        )
+        st.session_state.selected_engine_id = int(selected_unit)
+
+    unit_rows = fleet_test_df[fleet_test_df["unit_id"] == selected_unit].sort_values("cycle")
+    observed_cycles = int(unit_rows["cycle"].max())
+    min_cycle = int(unit_rows["cycle"].min())
+    window_raw_df = unit_rows.iloc[-WINDOW_SIZE:][list(VERIFIED_SENSOR_NAMES)]
+
+    scaled_input = ml_scaler.transform(window_raw_df).reshape(1, WINDOW_SIZE, EXPECTED_SENSOR_COUNT)
+    pred_rul_raw = float(ml_model.predict(scaled_input, verbose=0)[0, 0])
+    predicted_rul = max(0.0, pred_rul_raw)
+    actual_benchmark_rul = float(true_ruls[selected_unit - 1])
+
+    health_label, pill_cls, panel_cls, health_summary = map_health_status(
+        predicted_rul, low_threshold, advisory_threshold
+    )
+
+    with col_info:
         st.markdown(
             f"""
-            <div class="advisory-panel {cat_panel}">
-                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                    <div>
-                        <span class="status-pill {cat_pill}">{cat_title}</span>
-                        <span style="font-size: 13px; font-weight: 600; color: {theme['text_primary']}; margin-left: 12px;">
-                            Estimated Failure Cycle: {int(observed_cycles + predicted_rul)}
-                        </span>
-                    </div>
-                    <div>
-                        <span style="font-size: 11px; color: {theme['text_muted']}; text-transform: uppercase;">NASA PHM Penalty:</span>
-                        <strong style="font-family: monospace; color: {theme['accent']}; font-size: 13px;">{nasa_phm_score:.2f}</strong>
-                    </div>
-                </div>
-                <p style="margin: 10px 0 0 0; font-size: 13px; color: {theme['text_secondary']};">
-                    {cat_advisory}
-                </p>
+            <div style="background: {theme['bg_card']}; padding: 12px 16px; border-radius: 8px; border: 1px solid {theme['border']}; font-size: 12.5px; color: {theme['text_secondary']};">
+                <strong>Engine Unit:</strong> Simulated Unit #{selected_unit:03d} (C-MAPSS FD001)<br>
+                <strong>Observed Sequence:</strong> Cycles {min_cycle}–{observed_cycles} (final 30-cycle diagnostic window)
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        st.markdown("#### 14-Channel Observed Telemetry Matrix (Final Observed Cycle)")
-        st.caption("Displays raw sensor readings recorded at the final cycle of the selected engine sequence.")
+    st.markdown("<div style='height: 12px;'></div>", unsafe_allow_html=True)
 
-        latest_readings = window_raw_df.iloc[-1]
-        sensor_table_rows = []
-        for s_id in VERIFIED_SENSOR_NAMES:
-            meta = SENSOR_METADATA.get(s_id, {"name": s_id, "unit": ""})
-            val = float(latest_readings[s_id])
-            sensor_table_rows.append(
-                {
-                    "Sensor ID": s_id,
-                    "Subsystem / Description": meta["name"],
-                    "Observed Value (Raw)": f"{val:.2f} {meta['unit']}",
-                }
-            )
-        st.dataframe(pd.DataFrame(sensor_table_rows), use_container_width=True, hide_index=True)
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.markdown(
+            f"""
+            <div class="kpi-card">
+                <div class="kpi-label">Engine ID</div>
+                <div class="kpi-value" style="color: {theme['text_primary']};">#{selected_unit:03d}</div>
+                <div class="kpi-subtext">FD001 Benchmark Unit</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with k2:
+        st.markdown(
+            f"""
+            <div class="kpi-card">
+                <div class="kpi-label">Predicted RUL</div>
+                <div class="kpi-value">{predicted_rul:.1f}</div>
+                <div class="kpi-subtext">Estimated Cycles Remaining</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with k3:
+        status_color = (
+            theme["low_fg"]
+            if health_label == "Critical"
+            else (theme["adv_fg"] if health_label == "Warning" else theme["nom_fg"])
+        )
+        st.markdown(
+            f"""
+            <div class="kpi-card">
+                <div class="kpi-label">Health Status</div>
+                <div class="kpi-value" style="color: {status_color};">{health_label}</div>
+                <div class="kpi-subtext">Threshold-Based Assessment</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with k4:
+        st.markdown(
+            f"""
+            <div class="kpi-card">
+                <div class="kpi-label">Latest Observed Cycle</div>
+                <div class="kpi-value" style="color: {theme['text_primary']};">{observed_cycles}</div>
+                <div class="kpi-subtext">Projected End Cycle: {int(observed_cycles + predicted_rul)}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-        st.markdown("<br>", unsafe_allow_html=True)
-        with st.expander(f"Record Observation Note for Simulated Unit #{selected_unit}"):
+    st.markdown(
+        f"""
+        <div class="advisory-panel {panel_cls}">
+            <span class="status-pill {pill_cls}">{health_label}</span>
+            <span style="font-size: 13.5px; color: {theme['text_primary']}; margin-left: 10px;">
+                {health_summary}
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("#### 14-Sensor Telemetry (Latest Observed Cycle)")
+    latest_readings = window_raw_df.iloc[-1]
+    sensor_table_rows = []
+    for s_id in VERIFIED_SENSOR_NAMES:
+        meta = SENSOR_METADATA.get(s_id, {"name": s_id, "unit": ""})
+        val = float(latest_readings[s_id])
+        sensor_table_rows.append(
+            {
+                "Sensor": s_id,
+                "Subsystem / Measurement": meta["name"],
+                "Latest Reading": f"{val:.2f} {meta['unit']}".strip(),
+            }
+        )
+    st.dataframe(pd.DataFrame(sensor_table_rows), use_container_width=True, hide_index=True)
+
+    st.markdown("#### Engine Inspection History")
+    unit_notes = [n for n in get_inspection_notes(limit=200) if int(n["unit_id"]) == selected_unit]
+    if unit_notes:
+        hist_df = pd.DataFrame(unit_notes)[
+            ["created_at", "technician_username", "observed_cycle", "status_label", "notes"]
+        ].rename(
+            columns={
+                "created_at": "Date / Time (UTC)",
+                "technician_username": "Technician",
+                "observed_cycle": "Cycle",
+                "status_label": "Status",
+                "notes": "Observation",
+            }
+        )
+        st.dataframe(hist_df, use_container_width=True, hide_index=True)
+    else:
+        st.info(f"No inspection observations recorded yet for Engine #{selected_unit:03d}.")
+
+    if allow_note_entry:
+        with st.expander(f"Record Inspection Observation for Engine #{selected_unit:03d}"):
             with st.form("tech_note_form"):
                 note_text = st.text_area(
-                    "Technician Observation Remarks",
-                    placeholder="Enter review remarks (5–1,000 characters)...",
+                    "Observation Remarks",
+                    placeholder="Enter inspection findings (5–1,000 characters)...",
                     max_chars=1000,
                 )
-                submitted_note = st.form_submit_button("Record Note to SQLite", type="primary")
+                submitted_note = st.form_submit_button("Save Observation", type="primary")
                 if submitted_note:
                     try:
                         add_inspection_note(
@@ -1074,14 +1184,67 @@ if current_user["role"] == "Field Technician":
                             technician_username=current_user["username"],
                             predicted_rul=round(predicted_rul, 1),
                             actual_rul=round(actual_benchmark_rul, 1),
-                            status_label=cat_title,
+                            status_label=health_label,
                             notes=note_text,
                         )
-                        st.success(f"Observation for Unit #{selected_unit} (Cycle {observed_cycles}) recorded successfully.")
+                        st.success(f"Observation saved for Engine #{selected_unit:03d} at Cycle {observed_cycles}.")
+                        st.rerun()
                     except ValueError as note_err:
                         st.error(str(note_err))
 
-    elif tech_section == "Research SOP & Methodology":
+
+# =============================================================================
+# ROLE 1: FIELD TECHNICIAN PORTAL
+# =============================================================================
+if current_user["role"] == "Field Technician":
+    tech_section = st.session_state.tech_nav
+
+    if tech_section == "Engine Diagnostics":
+        render_engine_diagnostics_view(allow_note_entry=True)
+
+    elif tech_section == "Notifications":
+        st.markdown("### Notifications & Fleet Alerts")
+        st.caption("Alerts issued by Fleet Managers. Acknowledge notifications after review.")
+        t_alerts = get_technician_alerts(current_user["username"])
+        if not t_alerts:
+            st.info("No alerts or announcements have been issued yet.")
+        else:
+            for al in t_alerts:
+                prio_cls = (
+                    "status-low"
+                    if al["priority"] == "High"
+                    else ("status-advisory" if al["priority"] == "Medium" else "status-nominal")
+                )
+                status_text = (
+                    f"Acknowledged ({al['acknowledged_at']})"
+                    if al["is_acknowledged"]
+                    else "Unread — Pending Acknowledgement"
+                )
+                st.markdown(
+                    f"""
+                    <div class="advisory-panel" style="margin-bottom: 10px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <div>
+                                <span class="status-pill {prio_cls}">{al['priority']}</span>
+                                <strong style="margin-left:10px; font-size:15px;">{al['title']}</strong>
+                            </div>
+                            <span style="font-size:12px; color:{theme['text_muted']};">{status_text}</span>
+                        </div>
+                        <p style="margin:8px 0 4px 0; font-size:13.5px;">{al['message']}</p>
+                        <div style="font-size:11.5px; color:{theme['text_muted']};">
+                            Issued by {al['created_by']} • {al['created_at']} UTC
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if not al["is_acknowledged"]:
+                    if st.button("Acknowledge Alert", key=f"ack_btn_{al['id']}", type="primary"):
+                        acknowledge_alert(al["id"], current_user["username"])
+                        st.success("Alert acknowledged.")
+                        st.rerun()
+
+    elif tech_section == "Research SOP":
         st.markdown("### Standard Research Operating Procedure & Protocol")
         st.markdown(
             r"""
@@ -1091,17 +1254,17 @@ if current_user["role"] == "Field Technician":
             * **Labeling:** Remaining Useful Life (RUL) with a piecewise linear ceiling cap at 125 cycles.
             * **Normalization:** `MinMaxScaler` fitted solely on training engines (80%) to prevent data contamination.
 
-            #### 2. Project-Defined Research Classification
-            * **Low RUL Range ($RUL \le T_{Low}$):** Unit is near its projected functional limit. Prioritize research review.
-            * **Advisory Range ($T_{Low} < RUL \le T_{Adv}$):** Progressive degradation observed in sensor trajectory.
-            * **Nominal Range ($RUL > T_{Adv}$):** Stable sensory readings with extended estimated lifetime.
+            #### 2. Health Status Classification
+            * **Critical ($RUL \le T_{Low}$):** Unit is near its projected functional limit. Prioritize diagnostic review.
+            * **Warning ($T_{Low} < RUL \le T_{Adv}$):** Progressive degradation observed in sensor trajectory.
+            * **Healthy ($RUL > T_{Adv}$):** Stable sensory readings with extended estimated lifetime.
             """
         )
 
     elif tech_section == "Inspection Logbook":
-        st.markdown("### Technician Inspection Logbook")
+        st.markdown("### Inspection Logbook")
         st.caption(
-            "Record and review engineering inspection observations anchored to verified C-MAPSS FD001 test units."
+            "Record new inspection observations and review your personal inspection activity."
         )
 
         st.markdown("#### Record Inspection Observation")
@@ -1109,7 +1272,7 @@ if current_user["role"] == "Field Technician":
             "Simulated Engine ID:",
             options=list(range(1, 101)),
             index=0,
-            format_func=lambda x: f"Simulated Unit #{x:03d}",
+            format_func=lambda x: f"Engine #{x:03d}",
             key="logbook_unit_select",
         )
         obs_rows = fleet_test_df[fleet_test_df["unit_id"] == obs_unit_id].sort_values("cycle")
@@ -1118,22 +1281,22 @@ if current_user["role"] == "Field Technician":
         obs_scaled = ml_scaler.transform(obs_window).reshape(1, WINDOW_SIZE, EXPECTED_SENSOR_COUNT)
         obs_pred_rul = max(0.0, float(ml_model.predict(obs_scaled, verbose=0)[0, 0]))
         obs_actual_rul = float(true_ruls[obs_unit_id - 1])
-        obs_status, _, _, _ = classify_rul(obs_pred_rul, low_threshold, advisory_threshold)
+        obs_status, _, _, _ = map_health_status(obs_pred_rul, low_threshold, advisory_threshold)
 
         with st.form("logbook_record_form"):
             meta_c1, meta_c2, meta_c3 = st.columns(3)
             with meta_c1:
-                st.text_input("Current Verified Cycle", value=str(obs_cycle), disabled=True)
+                st.text_input("Current Observed Cycle", value=str(obs_cycle), disabled=True)
             with meta_c2:
-                st.text_input("Pinned Predicted RUL", value=f"{obs_pred_rul:.1f} cycles", disabled=True)
+                st.text_input("Predicted RUL", value=f"{obs_pred_rul:.1f} cycles ({obs_status})", disabled=True)
             with meta_c3:
-                st.text_input("Author", value=current_user["username"], disabled=True)
+                st.text_input("Technician", value=current_user["username"], disabled=True)
 
             obs_text = st.text_area(
                 "Inspection Observation",
-                placeholder="Enter observed degradation indicators, sensor behavior, or research notes (5–1,000 characters)...",
+                placeholder="Enter observed degradation indicators or inspection remarks (5–1,000 characters)...",
                 max_chars=1000,
-                height=120,
+                height=110,
             )
             save_obs_btn = st.form_submit_button("Save Observation", type="primary", use_container_width=True)
 
@@ -1148,40 +1311,69 @@ if current_user["role"] == "Field Technician":
                         status_label=obs_status,
                         notes=obs_text,
                     )
-                    st.success(
-                        f"Observation saved for Simulated Unit #{obs_unit_id:03d} at Cycle {obs_cycle}."
-                    )
+                    st.success(f"Observation saved for Engine #{obs_unit_id:03d} at Cycle {obs_cycle}.")
                     st.rerun()
                 except Exception as save_err:
                     st.error(f"Could not save observation: {save_err}")
 
         st.markdown("---")
-        st.markdown("#### Saved Inspection Observations")
-        notes = get_inspection_notes(limit=200)
-        if notes:
-            notes_df = pd.DataFrame(notes).rename(
+        st.markdown("#### My Inspection Activity")
+        my_notes = [
+            n
+            for n in get_inspection_notes(limit=500)
+            if n["technician_username"] == current_user["username"]
+        ]
+        if not my_notes:
+            st.info("You have not recorded any inspection observations yet.")
+        else:
+            my_df = pd.DataFrame(my_notes)
+            my_df["date_only"] = pd.to_datetime(my_df["created_at"], errors="coerce").dt.date
+
+            tf1, tf2 = st.columns(2)
+            with tf1:
+                eng_opts = ["All Engines"] + sorted(my_df["unit_id"].dropna().astype(int).unique().tolist())
+                sel_eng = st.selectbox(
+                    "Filter by Engine ID:",
+                    options=eng_opts,
+                    format_func=lambda x: x if isinstance(x, str) else f"Engine #{x:03d}",
+                    key="tech_log_unit_filter",
+                )
+            with tf2:
+                valid_dates = my_df["date_only"].dropna()
+                if not valid_dates.empty:
+                    min_d, max_d = valid_dates.min(), valid_dates.max()
+                    date_range = st.date_input(
+                        "Filter by Date (UTC):",
+                        value=(min_d, max_d),
+                        min_value=min_d,
+                        max_value=max_d,
+                        key="tech_log_date_filter",
+                    )
+                else:
+                    date_range = None
+
+            filtered_my = my_df.copy()
+            if sel_eng != "All Engines":
+                filtered_my = filtered_my[filtered_my["unit_id"] == int(sel_eng)]
+            if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+                d_s, d_e = date_range
+                filtered_my = filtered_my[
+                    (filtered_my["date_only"] >= d_s) & (filtered_my["date_only"] <= d_e)
+                ]
+
+            view_my = filtered_my[
+                ["unit_id", "observed_cycle", "predicted_rul", "status_label", "notes", "created_at"]
+            ].rename(
                 columns={
-                    "id": "ID",
                     "unit_id": "Engine ID",
                     "observed_cycle": "Cycle",
-                    "technician_username": "Author",
                     "predicted_rul": "Predicted RUL",
-                    "actual_rul": "Actual RUL",
-                    "status_label": "Range",
+                    "status_label": "Status",
                     "notes": "Observation",
-                    "created_at": "Timestamp (UTC)",
+                    "created_at": "Date / Time (UTC)",
                 }
             )
-            st.dataframe(notes_df, use_container_width=True, hide_index=True)
-            csv_data = notes_df.to_csv(index=False).encode("utf-8")
-            st.download_button(
-                "Export Inspection Logbook (CSV)",
-                data=csv_data,
-                file_name="inspection_logbook.csv",
-                mime="text/csv",
-            )
-        else:
-            st.info("No inspection observations have been recorded yet. Use the form above to add the first entry.")
+            st.dataframe(view_my, use_container_width=True, hide_index=True)
 
 
 # =============================================================================
@@ -1223,147 +1415,203 @@ elif current_user["role"] == "Fleet Manager":
     )
     nominal_count = int((fleet_summary_df["predicted_rul"] > advisory_threshold).sum())
 
-    mgr_section = st.radio(
-        "Fleet Manager Navigation",
-        [
-            "Fleet Overview & Priority Queue",
-            "Benchmark Evaluation",
-            "Inspection Logbook",
-            "Research Threshold Settings",
-            "User Directory & Administration",
-            "Security Audit Trail",
-        ],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="mgr_nav",
-    )
+    mgr_section = st.session_state.mgr_nav
 
-    if mgr_section == "Fleet Overview & Priority Queue":
-        f1, f2, f3, f4 = st.columns(4)
-        with f1:
-            st.markdown(
-                f"""
-                <div class="kpi-card">
-                    <div class="kpi-label">Total Simulated Units</div>
-                    <div class="kpi-value" style="color: {theme['text_primary']};">100</div>
-                    <div class="kpi-subtext">C-MAPSS FD001 Test Set</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with f2:
-            st.markdown(
-                f"""
-                <div class="kpi-card" style="border-top: 3px solid {theme['low_border']};">
-                    <div class="kpi-label" style="color: {theme['low_fg']};">Low RUL Range</div>
-                    <div class="kpi-value" style="color: {theme['low_fg']};">{low_count}</div>
-                    <div class="kpi-subtext">RUL ≤ {low_threshold:.1f} Cycles</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with f3:
-            st.markdown(
-                f"""
-                <div class="kpi-card" style="border-top: 3px solid {theme['adv_border']};">
-                    <div class="kpi-label" style="color: {theme['adv_fg']};">Advisory Range</div>
-                    <div class="kpi-value" style="color: {theme['adv_fg']};">{advisory_count}</div>
-                    <div class="kpi-subtext">{low_threshold:.1f} < RUL ≤ {advisory_threshold:.1f} Cycles</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        with f4:
-            st.markdown(
-                f"""
-                <div class="kpi-card" style="border-top: 3px solid {theme['nom_border']};">
-                    <div class="kpi-label" style="color: {theme['nom_fg']};">Nominal Range</div>
-                    <div class="kpi-value" style="color: {theme['nom_fg']};">{nominal_count}</div>
-                    <div class="kpi-subtext">RUL > {advisory_threshold:.1f} Cycles</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown("#### Simulated Engine Triage Queue (Ranked by Lowest Predicted RUL)")
-        st.caption("All 100 test engines ranked dynamically by predicted remaining cycles.")
-
-        def assign_category(row):
-            if row["predicted_rul"] <= low_threshold:
-                return "Low RUL Range"
-            elif row["predicted_rul"] <= advisory_threshold:
-                return "Advisory Range"
-            else:
-                return "Nominal Range"
-
-        queue_df = fleet_summary_df.copy()
-        queue_df["Research Category"] = queue_df.apply(assign_category, axis=1)
-        queue_df = queue_df.sort_values("predicted_rul", ascending=True).reset_index(drop=True)
-        queue_df.index = queue_df.index + 1
-        queue_df.index.name = "Triage Rank"
-
-        queue_filter = st.selectbox(
-            "Filter Queue by Range:",
-            ["All 100 Units", "Low RUL Range Only", "Advisory Range Only", "Nominal Range Only"],
-        )
-        if queue_filter == "Low RUL Range Only":
-            queue_df = queue_df[queue_df["Research Category"] == "Low RUL Range"]
-        elif queue_filter == "Advisory Range Only":
-            queue_df = queue_df[queue_df["Research Category"] == "Advisory Range"]
-        elif queue_filter == "Nominal Range Only":
-            queue_df = queue_df[queue_df["Research Category"] == "Nominal Range"]
-
-        st.dataframe(queue_df, use_container_width=True)
-
-    elif mgr_section == "Benchmark Evaluation":
-        st.markdown("### Pinned Model Benchmark Verification (C-MAPSS FD001)")
-        st.info(
-            "Model Metrics Summary: **14.88 ± 0.18 RMSE**, **11.16 ± 0.18 MAE**, and **380.35 ± 13.25 NASA PHM Score** "
-            "represent **mean ± sample standard deviation across three independent seed evaluations (Seeds 42, 43, 44)**. "
-            "These are NOT ensemble results."
+    if mgr_section == "Fleet Overview":
+        st.markdown("### Fleet Overview")
+        st.caption(
+            "Real-time operational summary across all 100 simulated FD001 engines, recent technician inspections, and active alerts."
         )
 
-        b1, b2, b3, b4 = st.columns(4)
-        with b1:
-            st.metric("Test RMSE", "14.88 ± 0.18", help="Mean ± sample std dev across seeds 42, 43, 44")
-        with b2:
-            st.metric("Test MAE", "11.16 ± 0.18", help="Mean ± sample std dev across seeds 42, 43, 44")
-        with b3:
-            st.metric("NASA PHM Score", "380.35 ± 13.25", help="Mean ± sample std dev across seeds 42, 43, 44")
-        with b4:
-            st.metric("Pipeline Audit", "28 / 28 Passed", delta="Zero Leakage Verified", delta_color="normal")
+        all_notes = get_inspection_notes(limit=500)
+        attention_count = low_count + advisory_count
 
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown("#### Controlled Model Ablation Table (Official FD001 Test Set)")
-
-        ablation_table = [
-            {"Model Architecture": "14-Sensor LSTM (Active Core)", "Input Dimension": "30 × 14 Sensors", "Test RMSE": "14.88 ± 0.18", "Test MAE": "11.16 ± 0.18", "NASA PHM Score": "380.35 ± 13.25", "Evaluation Type": "Mean over 3 Seeds (42, 43, 44)"},
-            {"Model Architecture": "PCA LSTM (10 Components)", "Input Dimension": "30 × 10 PCA", "Test RMSE": "15.48 ± 0.63", "Test MAE": "11.71 ± 0.21", "NASA PHM Score": "494.56 ± 159.96", "Evaluation Type": "Mean over 3 Seeds (42, 43, 44)"},
-            {"Model Architecture": "PCA SimpleRNN", "Input Dimension": "30 × 10 PCA", "Test RMSE": "19.13 ± 1.19", "Test MAE": "14.07 ± 1.07", "NASA PHM Score": "988.65 ± 227.45", "Evaluation Type": "Mean over 3 Seeds (42, 43, 44)"},
-            {"Model Architecture": "Original 14-Sensor Ridge", "Input Dimension": "14 Sensors (Linear)", "Test RMSE": "21.61", "Test MAE": "17.33", "NASA PHM Score": "1087.16", "Evaluation Type": "Deterministic Single Fit"},
-            {"Model Architecture": "PCA Ridge Baseline", "Input Dimension": "10 PCA (Linear)", "Test RMSE": "21.71", "Test MAE": "17.44", "NASA PHM Score": "1079.86", "Evaluation Type": "Deterministic Single Fit"},
+        c1, c2, c3, c4, c5, c6 = st.columns(6)
+        cards = [
+            ("Total Engines", "100", "FD001 Fleet", theme["text_primary"], theme["border"]),
+            ("Healthy Engines", str(nominal_count), f"RUL > {advisory_threshold:.0f} cyc", theme["nom_fg"], theme["nom_border"]),
+            ("Warning Engines", str(advisory_count), f"{low_threshold:.0f} < RUL ? {advisory_threshold:.0f}", theme["adv_fg"], theme["adv_border"]),
+            ("Critical Engines", str(low_count), f"RUL ? {low_threshold:.0f} cyc", theme["low_fg"], theme["low_border"]),
+            ("Recent Inspections", str(len(all_notes)), "Logged Observations", theme["accent"], theme["border"]),
+            ("Requiring Attention", str(attention_count), "Critical + Warning", theme["adv_fg"], theme["adv_border"]),
         ]
-        st.dataframe(pd.DataFrame(ablation_table), use_container_width=True, hide_index=True)
+        for col, (lbl, val, sub, color, border_top) in zip([c1, c2, c3, c4, c5, c6], cards):
+            with col:
+                st.markdown(
+                    f"""
+                    <div class="kpi-card" style="border-top: 3px solid {border_top}; padding: 14px 10px;">
+                        <div class="kpi-label">{lbl}</div>
+                        <div class="kpi-value" style="font-size: 26px; color: {color};">{val}</div>
+                        <div class="kpi-subtext">{sub}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
-        st.markdown("<br>", unsafe_allow_html=True)
-        st.markdown("#### Compliance & Scientific Guardrails Audit")
-        st.markdown(
-            r"""
-            * **GroupShuffleSplit Integrity:** Splitting conducted strictly by `unit_id`. Zero row-level chronological leakage.
-            * **Zero Preprocessing Contamination:** `MinMaxScaler` fit solely on training engines (80%).
-            * **Asymmetric Penalty Function:** Penalizes late predictions more severely ($d = \hat{y} - y$):
-              - Early prediction penalty ($d < 0$): $\exp(-d/13) - 1$
-              - Late prediction penalty ($d \ge 0$): $\exp(d/10) - 1$
-            """
+        st.markdown("<div style='height: 18px;'></div>", unsafe_allow_html=True)
+
+        # Build last-inspection lookup per engine
+        last_insp_map: Dict[int, str] = {}
+        for n in all_notes:
+            uid = int(n["unit_id"])
+            if uid not in last_insp_map:
+                last_insp_map[uid] = f"{n['created_at']} ({n['technician_username']})"
+
+        # Section 1: Engines Requiring Attention
+        st.markdown("#### Engines Requiring Attention")
+        attn_df = fleet_summary_df[fleet_summary_df["predicted_rul"] <= advisory_threshold].copy()
+        attn_df = attn_df.sort_values("predicted_rul", ascending=True).reset_index(drop=True)
+
+        if attn_df.empty:
+            st.success("All 100 engines are currently in Healthy range.")
+        else:
+            attn_df["Health Status"] = attn_df["predicted_rul"].apply(
+                lambda r: "Critical" if r <= low_threshold else "Warning"
+            )
+            attn_df["Last Inspection"] = attn_df["unit_id"].apply(
+                lambda u: last_insp_map.get(int(u), "None recorded")
+            )
+            attn_view = attn_df[["unit_id", "predicted_rul", "Health Status", "Last Inspection"]].rename(
+                columns={"unit_id": "Engine ID", "predicted_rul": "Predicted RUL (Cycles)"}
+            )
+            st.dataframe(attn_view, use_container_width=True, hide_index=True)
+
+            act_c1, act_c2 = st.columns([3, 1.5])
+            with act_c1:
+                open_uid = st.selectbox(
+                    "Open Engine in Diagnostics:",
+                    options=attn_df["unit_id"].tolist(),
+                    format_func=lambda x: f"Engine #{int(x):03d}",
+                    key="overview_open_uid",
+                )
+            with act_c2:
+                st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
+                if st.button("Open Engine Details", type="primary", use_container_width=True):
+                    st.session_state.selected_engine_id = int(open_uid)
+                    st.session_state.mgr_nav = "Engine Diagnostics"
+                    st.rerun()
+
+        st.markdown("---")
+        col_recent, col_alerts = st.columns(2)
+
+        # Section 2: Recent Activity
+        with col_recent:
+            st.markdown("#### Recent Activity")
+            if not all_notes:
+                st.info("No technician inspections have been recorded yet.")
+            else:
+                recent_df = pd.DataFrame(all_notes[:8])[
+                    ["unit_id", "technician_username", "created_at", "status_label", "notes"]
+                ].rename(
+                    columns={
+                        "unit_id": "Engine",
+                        "technician_username": "Technician",
+                        "created_at": "Date / Time (UTC)",
+                        "status_label": "Status",
+                        "notes": "Observation",
+                    }
+                )
+                st.dataframe(recent_df, use_container_width=True, hide_index=True)
+
+        # Section 3: Alerts Overview
+        with col_alerts:
+            st.markdown("#### Alerts Overview")
+            alert_summary = get_alerts_with_ack_summary(limit=8)
+            if not alert_summary:
+                st.info("No alerts have been broadcast yet.")
+            else:
+                al_df = pd.DataFrame(alert_summary)[
+                    ["title", "priority", "acknowledged_count", "pending_count", "created_at"]
+                ].rename(
+                    columns={
+                        "title": "Alert",
+                        "priority": "Priority",
+                        "acknowledged_count": "Acknowledged",
+                        "pending_count": "Pending",
+                        "created_at": "Sent (UTC)",
+                    }
+                )
+                st.dataframe(al_df, use_container_width=True, hide_index=True)
+            if st.button("Open Alert Center", use_container_width=True):
+                st.session_state.mgr_nav = "Alert Center"
+                st.rerun()
+
+    elif mgr_section == "Engine Diagnostics":
+        render_engine_diagnostics_view(allow_note_entry=False)
+
+    elif mgr_section == "Alert Center":
+        st.markdown("### Manager Alert Center")
+        st.caption(
+            "Broadcast persistent alerts to all Field Technicians and track delivery and acknowledgements."
         )
+
+        with st.form("create_alert_form"):
+            st.markdown("#### Create Alert / Announcement")
+            al_c1, al_c2 = st.columns([3, 1.2])
+            with al_c1:
+                al_title = st.text_input("Alert Title", placeholder="e.g. Inspect Critical Units #031 & #042")
+            with al_c2:
+                al_priority = st.selectbox("Priority", ["High", "Medium", "General"])
+            al_msg = st.text_area(
+                "Message",
+                placeholder="Enter instructions or alert details for all Technicians (5?1,000 characters)...",
+                max_chars=1000,
+                height=100,
+            )
+            send_al_btn = st.form_submit_button("Send Alert to All Technicians", type="primary", use_container_width=True)
+
+            if send_al_btn:
+                try:
+                    create_alert(
+                        title=al_title,
+                        message=al_msg,
+                        priority=al_priority,
+                        acting_manager_username=current_user["username"],
+                    )
+                    st.success("Alert broadcast to all Field Technicians.")
+                    st.rerun()
+                except Exception as al_err:
+                    st.error(f"Could not send alert: {al_err}")
+
+        st.markdown("---")
+        st.markdown("#### Sent Alerts & Technician Acknowledgements")
+        alerts_summary = get_alerts_with_ack_summary(limit=100)
+        if not alerts_summary:
+            st.info("No alerts have been broadcast yet.")
+        else:
+            for al in alerts_summary:
+                prio_cls = (
+                    "status-low"
+                    if al["priority"] == "High"
+                    else ("status-advisory" if al["priority"] == "Medium" else "status-nominal")
+                )
+                acked_str = ", ".join(al["acknowledged_by"]) if al["acknowledged_by"] else "None yet"
+                pending_str = ", ".join(al["pending_by"]) if al["pending_by"] else "None (All acknowledged)"
+                st.markdown(
+                    f"""
+                    <div class="advisory-panel" style="margin-bottom: 12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <div>
+                                <span class="status-pill {prio_cls}">{al['priority']}</span>
+                                <strong style="margin-left:10px; font-size:15px;">{al['title']}</strong>
+                            </div>
+                            <span style="font-size:12px; color:{theme['text_muted']};">
+                                {al['acknowledged_count']} / {al['total_technicians']} Acknowledged ? {al['created_at']} UTC
+                            </span>
+                        </div>
+                        <p style="margin:8px 0 8px 0; font-size:13.5px;">{al['message']}</p>
+                        <div style="font-size:12px; color:{theme['text_secondary']};">
+                            <strong>Acknowledged by:</strong> {acked_str} &nbsp;|&nbsp;
+                            <strong>Pending:</strong> {pending_str}
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
     elif mgr_section == "Inspection Logbook":
-        st.markdown("### Fleet-Wide Inspection Logbook")
-        st.caption(
-            "Read-only audit view of inspection observations submitted across all technicians. "
-            "Deletion is restricted to Fleet Managers and recorded in the Security Audit Trail."
-        )
+        st.markdown("### Fleet Inspection Logbook")
+        st.caption("Read-only inspection records across all Technicians.")
 
         all_notes = get_inspection_notes(limit=500)
         if not all_notes:
@@ -1376,15 +1624,15 @@ elif current_user["role"] == "Fleet Manager":
             with f_col1:
                 unit_options = ["All Engines"] + sorted(raw_df["unit_id"].dropna().astype(int).unique().tolist())
                 sel_unit_filter = st.selectbox(
-                    "Filter by Simulated Engine ID:",
+                    "Filter by Engine ID:",
                     options=unit_options,
-                    format_func=lambda x: x if isinstance(x, str) else f"Simulated Unit #{x:03d}",
+                    format_func=lambda x: x if isinstance(x, str) else f"Engine #{x:03d}",
                     key="mgr_log_unit_filter",
                 )
             with f_col2:
                 tech_options = ["All Technicians"] + sorted(raw_df["technician_username"].dropna().unique().tolist())
                 sel_tech_filter = st.selectbox(
-                    "Filter by Author (Technician):",
+                    "Filter by Technician:",
                     options=tech_options,
                     key="mgr_log_tech_filter",
                 )
@@ -1393,7 +1641,7 @@ elif current_user["role"] == "Fleet Manager":
                 if not valid_dates.empty:
                     min_d, max_d = valid_dates.min(), valid_dates.max()
                     date_range = st.date_input(
-                        "Filter by Date Range (UTC):",
+                        "Filter by Date (UTC):",
                         value=(min_d, max_d),
                         min_value=min_d,
                         max_value=max_d,
@@ -1413,272 +1661,315 @@ elif current_user["role"] == "Fleet Manager":
                     (filtered_df["date_only"] >= d_start) & (filtered_df["date_only"] <= d_end)
                 ]
 
-            display_df = filtered_df.drop(columns=["date_only"]).rename(
+            display_df = filtered_df[
+                ["unit_id", "observed_cycle", "technician_username", "predicted_rul", "status_label", "notes", "created_at"]
+            ].rename(
                 columns={
-                    "id": "ID",
                     "unit_id": "Engine ID",
                     "observed_cycle": "Cycle",
-                    "technician_username": "Author",
+                    "technician_username": "Technician",
                     "predicted_rul": "Predicted RUL",
-                    "actual_rul": "Actual RUL",
-                    "status_label": "Range",
+                    "status_label": "Status",
                     "notes": "Observation",
-                    "created_at": "Timestamp (UTC)",
+                    "created_at": "Date / Time (UTC)",
                 }
             )
             st.dataframe(display_df, use_container_width=True, hide_index=True)
 
             csv_fleet_notes = display_df.to_csv(index=False).encode("utf-8")
             st.download_button(
-                "Export Filtered Fleet Observations (CSV)",
+                "Export Filtered Inspection Logbook (CSV)",
                 data=csv_fleet_notes,
                 file_name="fleet_inspection_logbook.csv",
                 mime="text/csv",
             )
 
-            st.markdown("<br>", unsafe_allow_html=True)
-            with st.expander("Manager Administration: Delete Inspection Observation (Audited)"):
-                st.caption(
-                    "Restricted to authenticated Fleet Managers. Every deletion is atomically logged to the Security Audit Trail."
+    elif mgr_section == "User Management":
+        st.markdown("### User Management")
+        st.caption(
+            "Manage registered accounts, issue single-use Manager invitations, configure RUL thresholds, and review the audit trail."
+        )
+
+        um_tab_users, um_tab_invites, um_tab_audit = st.tabs(
+            ["Users & Accounts", "Manager Invitations", "Audit Trail & Thresholds"]
+        )
+
+        with um_tab_users:
+            all_users = list_all_users()
+            if all_users:
+                users_display = pd.DataFrame(all_users)[
+                    ["id", "username", "full_name", "role", "created_at", "last_login"]
+                ].rename(
+                    columns={
+                        "id": "ID",
+                        "username": "Username",
+                        "full_name": "Full Name",
+                        "role": "Role",
+                        "created_at": "Created (UTC)",
+                        "last_login": "Last Login (UTC)",
+                    }
                 )
-                if display_df.empty:
-                    st.info("No matching observations to delete.")
-                else:
-                    with st.form("mgr_delete_note_form"):
-                        del_note_id = st.selectbox(
-                            "Select Observation ID to Delete:",
-                            options=display_df["ID"].tolist(),
-                            format_func=lambda nid: f"Observation #{nid}",
-                        )
-                        confirm_note_del = st.checkbox("Confirm permanent deletion of this observation")
-                        btn_del_note = st.form_submit_button("Delete Observation", use_container_width=True)
-                        if btn_del_note:
-                            if not confirm_note_del:
-                                st.warning("Please confirm deletion before submitting.")
-                            else:
-                                try:
-                                    delete_inspection_note_by_manager(
-                                        note_id=int(del_note_id),
+                st.dataframe(users_display, use_container_width=True, hide_index=True)
+
+            st.markdown("---")
+            col_create_acc, col_elevate, col_delete = st.columns(3)
+
+            with col_create_acc:
+                st.markdown("#### Create Account")
+                with st.form("admin_create_account_form"):
+                    na_role = st.selectbox("Account Role", ["Field Technician", "Fleet Manager"])
+                    na_fullname = st.text_input("Full Name", placeholder="e.g. Lead Engineer")
+                    na_username = st.text_input("Username", placeholder="Choose username")
+                    na_password = st.text_input("Password", type="password", placeholder="Minimum 12 characters")
+                    na_password_confirm = st.text_input("Confirm Password", type="password", placeholder="Re-enter password")
+                    render_password_policy_notice()
+                    btn_create_acc = st.form_submit_button("Create Account", type="primary", use_container_width=True)
+
+                    if btn_create_acc:
+                        pw_errors = format_password_errors(na_password, na_password_confirm)
+                        if not na_fullname.strip() or not na_username.strip() or not na_password:
+                            st.error("All fields are required.")
+                        elif pw_errors:
+                            for err in pw_errors:
+                                st.error(err)
+                        else:
+                            try:
+                                if na_role == "Fleet Manager":
+                                    create_fleet_manager_by_admin(
+                                        username=na_username,
+                                        password=na_password,
+                                        full_name=na_fullname,
                                         acting_manager_username=current_user["username"],
                                     )
-                                    st.success(f"Observation #{del_note_id} deleted and recorded in audit trail.")
-                                    st.rerun()
-                                except Exception as del_n_err:
-                                    st.error(f"Deletion rejected: {del_n_err}")
+                                else:
+                                    create_technician_by_admin(
+                                        username=na_username,
+                                        password=na_password,
+                                        full_name=na_fullname,
+                                        acting_manager_username=current_user["username"],
+                                    )
+                                st.success(f"{na_role} '{na_username.lower().strip()}' created.")
+                                st.rerun()
+                            except Exception as ca_err:
+                                st.error(f"Creation rejected: {ca_err}")
 
-    elif mgr_section == "Research Threshold Settings":
-        st.markdown("### Research Threshold Configuration")
-        st.caption("Adjust project-defined research thresholds. Enforces Low Threshold < Advisory Threshold.")
+            with col_elevate:
+                st.markdown("#### Modify User Role")
+                with st.form("role_elevation_form"):
+                    target_user = st.selectbox(
+                        "Target Username:",
+                        options=[u["username"] for u in all_users],
+                    )
+                    target_role = st.selectbox(
+                        "Assign Role:",
+                        options=["Field Technician", "Fleet Manager"],
+                    )
+                    btn_elevate = st.form_submit_button("Update Role", use_container_width=True)
 
-        with st.form("threshold_config_form"):
-            new_low = st.slider(
-                "Low RUL Range Threshold (Cycles):",
-                min_value=5.0,
-                max_value=35.0,
-                value=float(low_threshold),
-                step=1.0,
-                help="Units with RUL below this limit are categorized into the Low RUL Range.",
-            )
-            new_advisory = st.slider(
-                "Advisory Range Threshold (Cycles):",
-                min_value=30.0,
-                max_value=80.0,
-                value=float(advisory_threshold),
-                step=1.0,
-                help="Units within this boundary are categorized into the Advisory Range.",
-            )
-            save_thresh_btn = st.form_submit_button("Update Project Thresholds", type="primary")
-
-            if save_thresh_btn:
-                if new_low >= new_advisory:
-                    st.error("Validation Error: Low threshold must be strictly less than Advisory threshold.")
-                else:
-                    set_thresholds(new_low, new_advisory)
-                    st.success(f"Thresholds updated: Low = {new_low} cycles | Advisory = {new_advisory} cycles.")
-                    st.rerun()
-
-    elif mgr_section == "User Directory & Administration":
-        st.markdown("### User Directory & Role Administration")
-        st.caption(
-            "Manage user access levels. Enforces server-side manager verification, atomic audit logging, "
-            "and protection against self-demotion, self-deletion, and loss of the last Fleet Manager."
-        )
-
-        all_users = list_all_users()
-        if all_users:
-            users_display = pd.DataFrame(all_users)[["id", "username", "full_name", "role", "created_at", "last_login"]]
-            st.dataframe(users_display, use_container_width=True, hide_index=True)
-
-        st.markdown("---")
-        col_create_mgr, col_elevate, col_delete = st.columns(3)
-
-        with col_create_mgr:
-            st.markdown("#### Create New Fleet Manager")
-            with st.form("admin_create_manager_form"):
-                nm_fullname = st.text_input("Full Name", placeholder="e.g. Lead Researcher")
-                nm_username = st.text_input("Username", placeholder="Choose manager username")
-                nm_password = st.text_input("Password", type="password", placeholder="Minimum 12 characters")
-                nm_password_confirm = st.text_input("Confirm Password", type="password", placeholder="Re-enter password")
-                render_password_policy_notice()
-                btn_create_mgr = st.form_submit_button(
-                    "Create Fleet Manager Account", type="primary", use_container_width=True
-                )
-
-                if btn_create_mgr:
-                    pw_errors = format_password_errors(nm_password, nm_password_confirm)
-                    if not nm_fullname.strip() or not nm_username.strip() or not nm_password:
-                        st.error("All fields are required.")
-                    elif pw_errors:
-                        for err in pw_errors:
-                            st.error(err)
-                    else:
+                    if btn_elevate:
                         try:
-                            create_fleet_manager_by_admin(
-                                username=nm_username,
-                                password=nm_password,
-                                full_name=nm_fullname,
+                            elevate_user_role(
+                                target_username=target_user,
+                                new_role=target_role,
                                 acting_manager_username=current_user["username"],
                             )
-                            st.success(f"Fleet Manager '{nm_username.lower().strip()}' created successfully.")
+                            st.success(f"Role for '{target_user}' updated to '{target_role}'.")
                             st.rerun()
-                        except Exception as cm_err:
-                            st.error(f"Creation Rejected: {cm_err}")
+                        except Exception as err:
+                            st.error(f"Action rejected: {err}")
 
-        with col_elevate:
-            st.markdown("#### Modify User Role")
-            with st.form("role_elevation_form"):
-                target_user = st.selectbox(
-                    "Target Username:",
-                    options=[u["username"] for u in all_users],
-                )
-                target_role = st.selectbox(
-                    "Assign Role:",
-                    options=["Field Technician", "Fleet Manager"],
-                )
-                btn_elevate = st.form_submit_button("Update Role", use_container_width=True)
+            with col_delete:
+                st.markdown("#### Delete User Account")
+                with st.form("user_deletion_form"):
+                    delete_target = st.selectbox(
+                        "Account to Delete:",
+                        options=[u["username"] for u in all_users],
+                        key="del_user_select",
+                    )
+                    confirm_del = st.checkbox("Confirm Account Deletion")
+                    btn_delete = st.form_submit_button("Delete Account", use_container_width=True)
+                    if btn_delete:
+                        if not confirm_del:
+                            st.warning("Please check the confirmation box.")
+                        else:
+                            try:
+                                delete_user_account(
+                                    target_username=delete_target,
+                                    acting_manager_username=current_user["username"],
+                                )
+                                st.success(f"Account '{delete_target}' deleted.")
+                                st.rerun()
+                            except Exception as del_err:
+                                st.error(f"Action rejected: {del_err}")
 
-                if btn_elevate:
+        with um_tab_invites:
+            st.markdown("#### Manager Registration Invitations")
+            st.caption(
+                "Generate single-use invitation codes for Manager Sign Up. Codes are SHA-256 hashed in SQLite and shown only once."
+            )
+
+            with st.form("create_invite_form"):
+                inv_c1, inv_c2 = st.columns([2.5, 1.5])
+                with inv_c1:
+                    inv_label = st.text_input("Invitation Label (Optional)", placeholder="e.g. Co-Manager Onboarding")
+                with inv_c2:
+                    inv_hours = st.number_input("Expires In (Hours)", min_value=1, max_value=720, value=72, step=12)
+                btn_gen_inv = st.form_submit_button("Generate Single-Use Invitation Code", type="primary")
+                if btn_gen_inv:
                     try:
-                        elevate_user_role(
-                            target_username=target_user,
-                            new_role=target_role,
+                        new_code = create_manager_invite(
                             acting_manager_username=current_user["username"],
+                            label=inv_label,
+                            expires_hours=int(inv_hours),
                         )
-                        st.success(f"Role for '{target_user}' updated to '{target_role}'.")
+                        st.session_state["last_generated_invite"] = new_code
                         st.rerun()
-                    except Exception as err:
-                        st.error(f"Action Rejected: {err}")
+                    except Exception as inv_err:
+                        st.error(f"Could not generate invite: {inv_err}")
 
-        with col_delete:
-            st.markdown("#### Delete User Account")
-            with st.form("user_deletion_form"):
-                delete_target = st.selectbox(
-                    "Account to Delete:",
-                    options=[u["username"] for u in all_users],
-                    key="del_user_select",
+            if st.session_state.get("last_generated_invite"):
+                st.success(
+                    "Invitation generated! Copy this code now ? it will not be shown again:"
                 )
-                confirm_del = st.checkbox("Confirm Account Deletion")
-                btn_delete = st.form_submit_button("Delete Account", use_container_width=True)
-                if btn_delete:
-                    if not confirm_del:
-                        st.warning("Please check the confirmation box.")
+                st.code(st.session_state.pop("last_generated_invite"), language="text")
+
+            invites = list_manager_invites()
+            if invites:
+                inv_df = pd.DataFrame(invites).rename(
+                    columns={
+                        "id": "ID",
+                        "label": "Label",
+                        "created_by": "Created By",
+                        "created_at": "Created (UTC)",
+                        "expires_at": "Expires (UTC)",
+                        "used_by": "Used By",
+                        "used_at": "Used At (UTC)",
+                        "is_revoked": "Revoked",
+                    }
+                )
+                st.dataframe(inv_df, use_container_width=True, hide_index=True)
+
+                active_inv_ids = [
+                    i["id"] for i in invites if i["used_by"] is None and not i["is_revoked"]
+                ]
+                if active_inv_ids:
+                    with st.form("revoke_invite_form"):
+                        rev_id = st.selectbox(
+                            "Revoke Unused Invitation:",
+                            options=active_inv_ids,
+                            format_func=lambda x: f"Invitation #{x}",
+                        )
+                        if st.form_submit_button("Revoke Invitation"):
+                            try:
+                                revoke_manager_invite(int(rev_id), current_user["username"])
+                                st.success(f"Invitation #{rev_id} revoked.")
+                                st.rerun()
+                            except Exception as rev_err:
+                                st.error(f"Revoke failed: {rev_err}")
+            else:
+                st.info("No Manager invitations have been generated yet.")
+
+        with um_tab_audit:
+            st.markdown("#### Health Status Thresholds")
+            with st.form("threshold_config_form"):
+                new_low = st.slider(
+                    "Critical Threshold (Cycles):",
+                    min_value=5.0,
+                    max_value=35.0,
+                    value=float(low_threshold),
+                    step=1.0,
+                )
+                new_advisory = st.slider(
+                    "Warning Threshold (Cycles):",
+                    min_value=30.0,
+                    max_value=80.0,
+                    value=float(advisory_threshold),
+                    step=1.0,
+                )
+                if st.form_submit_button("Update Thresholds", type="primary"):
+                    if new_low >= new_advisory:
+                        st.error("Critical threshold must be strictly less than Warning threshold.")
                     else:
-                        try:
-                            delete_user_account(
-                                target_username=delete_target,
-                                acting_manager_username=current_user["username"],
-                            )
-                            st.success(f"Account '{delete_target}' has been deleted.")
-                            st.rerun()
-                        except Exception as del_err:
-                            st.error(f"Action Rejected: {del_err}")
+                        set_thresholds(new_low, new_advisory)
+                        st.success(f"Thresholds updated: Critical ? {new_low:.0f} | Warning ? {new_advisory:.0f}")
+                        st.rerun()
 
-        st.markdown("---")
-        st.markdown("#### Migration Status & Account Recovery")
-        migration_code = get_migration_status()
-        st.info(f"Recorded Migration Status in Database: **{migration_code}**")
+            st.markdown("---")
+            st.markdown("#### Security Audit Trail")
+            audit_rows = get_audit_trail(limit=200)
+            if audit_rows:
+                audit_df = pd.DataFrame(audit_rows).rename(
+                    columns={
+                        "id": "Event ID",
+                        "actor_username": "Actor",
+                        "action_type": "Action",
+                        "target_username": "Target User",
+                        "details": "Details",
+                        "timestamp": "Timestamp (UTC)",
+                    }
+                )
+                st.dataframe(audit_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("No administrative audit events recorded yet.")
 
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT total_records, imported_count, skipped_count, details_json FROM migration_log ORDER BY id DESC LIMIT 1"
+    elif mgr_section == "Model Evaluation":
+        st.markdown("### Model Evaluation & Benchmark Verification (C-MAPSS FD001)")
+        st.info(
+            "Model Metrics Summary: **14.88 ? 0.18 RMSE**, **11.16 ? 0.18 MAE**, and **380.35 ? 13.25 NASA PHM Score** "
+            "represent **mean ? sample standard deviation across three independent seed evaluations (Seeds 42, 43, 44)**. "
+            "These are NOT ensemble results."
         )
-        log_row = cursor.fetchone()
-        conn.close()
 
-        if log_row:
-            st.markdown(
-                f"- **Total JSON Records:** {log_row['total_records']}  \n"
-                f"- **Imported Accounts:** {log_row['imported_count']}  \n"
-                f"- **Skipped Accounts:** {log_row['skipped_count']}"
-            )
-            try:
-                details = json.loads(log_row["details_json"])
-                skipped_items = details.get("skipped", [])
-                if skipped_items:
-                    st.markdown("##### Skipped Accounts Details (Passwords Redacted)")
-                    st.dataframe(pd.DataFrame(skipped_items), use_container_width=True)
+        b1, b2, b3, b4 = st.columns(4)
+        with b1:
+            st.metric("Test RMSE", "14.88 ? 0.18", help="Mean ? sample std dev across seeds 42, 43, 44")
+        with b2:
+            st.metric("Test MAE", "11.16 ? 0.18", help="Mean ? sample std dev across seeds 42, 43, 44")
+        with b3:
+            st.metric("NASA PHM Score", "380.35 ? 13.25", help="Mean ? sample std dev across seeds 42, 43, 44")
+        with b4:
+            st.metric("Pipeline Audit", "28 / 28 Passed", delta="Zero Leakage Verified", delta_color="normal")
 
-                    st.markdown("##### Manual Account Recovery")
-                    st.caption("To recover a skipped account, the Fleet Manager must assign a fresh strong password.")
-                    with st.form("recovery_form"):
-                        rec_user = st.text_input("Username to Recover", placeholder="Enter skipped username")
-                        rec_name = st.text_input("Full Name", placeholder="Enter full name")
-                        rec_role = st.selectbox("Assign Role", ["Field Technician", "Fleet Manager"])
-                        rec_pass = st.text_input("Set New Password", type="password", placeholder="Minimum 12 characters")
-                        rec_pass_confirm = st.text_input("Confirm New Password", type="password", placeholder="Re-enter password")
-                        render_password_policy_notice()
-                        btn_rec = st.form_submit_button("Import Recovered Account", type="primary")
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("#### Controlled Model Ablation Table (Official FD001 Test Set)")
 
-                        if btn_rec:
-                            pw_errors = format_password_errors(rec_pass, rec_pass_confirm)
-                            if not rec_user.strip() or not rec_pass:
-                                st.error("Username and password are required.")
-                            elif pw_errors:
-                                for err in pw_errors:
-                                    st.error(err)
-                            else:
-                                try:
-                                    if rec_role == "Fleet Manager":
-                                        create_fleet_manager_by_admin(
-                                            username=rec_user,
-                                            password=rec_pass,
-                                            full_name=rec_name or rec_user,
-                                            acting_manager_username=current_user["username"],
-                                        )
-                                    else:
-                                        p_h, s_h = hash_password(rec_pass)
-                                        create_technician_account(rec_user, p_h, s_h, rec_name or rec_user)
-                                    st.success(f"Account '{rec_user}' successfully recovered into database.")
-                                    st.rerun()
-                                except Exception as rec_err:
-                                    st.error(f"Recovery failed: {rec_err}")
-                else:
-                    st.success("All legacy accounts were imported cleanly with zero skips.")
-            except Exception:
-                pass
+        ablation_table = [
+            {"Model Architecture": "14-Sensor LSTM (Active Core)", "Input Dimension": "30 ? 14 Sensors", "Test RMSE": "14.88 ? 0.18", "Test MAE": "11.16 ? 0.18", "NASA PHM Score": "380.35 ? 13.25", "Evaluation Type": "Mean over 3 Seeds (42, 43, 44)"},
+            {"Model Architecture": "PCA LSTM (10 Components)", "Input Dimension": "30 ? 10 PCA", "Test RMSE": "15.48 ? 0.63", "Test MAE": "11.71 ? 0.21", "NASA PHM Score": "494.56 ? 159.96", "Evaluation Type": "Mean over 3 Seeds (42, 43, 44)"},
+            {"Model Architecture": "PCA SimpleRNN", "Input Dimension": "30 ? 10 PCA", "Test RMSE": "19.13 ? 1.19", "Test MAE": "14.07 ? 1.07", "NASA PHM Score": "988.65 ? 227.45", "Evaluation Type": "Mean over 3 Seeds (42, 43, 44)"},
+            {"Model Architecture": "Original 14-Sensor Ridge", "Input Dimension": "14 Sensors (Linear)", "Test RMSE": "21.61", "Test MAE": "17.33", "NASA PHM Score": "1087.16", "Evaluation Type": "Deterministic Single Fit"},
+            {"Model Architecture": "PCA Ridge Baseline", "Input Dimension": "10 PCA (Linear)", "Test RMSE": "21.71", "Test MAE": "17.44", "NASA PHM Score": "1079.86", "Evaluation Type": "Deterministic Single Fit"},
+        ]
+        st.dataframe(pd.DataFrame(ablation_table), use_container_width=True, hide_index=True)
 
-    elif mgr_section == "Security Audit Trail":
-        st.markdown("### Security Audit Trail")
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("#### Predicted vs. Actual Benchmark Ground Truth (All 100 Test Units)")
         st.caption(
-            "Immutable administrative event log (role elevations, Fleet Manager creations, account deletions, "
-            "and inspection observation deletions). Password hashes, salts, and secrets are never recorded."
+            "Actual Benchmark RUL comes from `RUL_FD001.txt` for offline academic evaluation only ? it is not a live operational measurement."
         )
-        audit_rows = get_audit_trail(limit=200)
-        if audit_rows:
-            audit_df = pd.DataFrame(audit_rows).rename(
-                columns={
-                    "id": "Event ID",
-                    "actor_username": "Actor",
-                    "action_type": "Action",
-                    "target_username": "Target User",
-                    "details": "Details",
-                    "timestamp": "Timestamp (UTC)",
-                }
-            )
-            st.dataframe(audit_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("No administrative audit events have been recorded yet.")
+        eval_df = fleet_summary_df.sort_values("unit_id", ascending=True).rename(
+            columns={
+                "unit_id": "Engine ID",
+                "cycles": "Observed Cycles",
+                "predicted_rul": "Predicted RUL",
+                "actual_rul": "Actual Benchmark RUL",
+                "error": "Error (Pred - Actual)",
+                "phm_score": "NASA PHM Score",
+            }
+        )
+        st.dataframe(eval_df, use_container_width=True, hide_index=True)
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("#### Compliance & Scientific Guardrails Audit")
+        st.markdown(
+            r"""
+            * **GroupShuffleSplit Integrity:** Splitting conducted strictly by `unit_id`. Zero row-level chronological leakage.
+            * **Zero Preprocessing Contamination:** `MinMaxScaler` fit solely on training engines (80%).
+            * **Asymmetric Penalty Function:** Penalizes late predictions more severely ($d = \hat{y} - y$):
+              - Early prediction penalty ($d < 0$): $\exp(-d/13) - 1$
+              - Late prediction penalty ($d \ge 0$): $\exp(d/10) - 1$
+            """
+        )
 
 else:
     st.error("Access Denied: Unrecognized user role. Please sign out and contact a Fleet Manager.")

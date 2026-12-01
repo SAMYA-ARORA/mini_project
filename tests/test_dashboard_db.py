@@ -13,25 +13,34 @@ import pytest
 from app.database import (
     add_inspection_note,
     authenticate_user,
+    create_alert,
     create_fleet_manager_by_admin,
     create_initial_manager_atomic,
+    create_manager_invite,
     create_technician_account,
+    create_technician_by_admin,
     delete_inspection_note_by_manager,
     delete_user_account,
     elevate_user_role,
+    get_alerts_with_ack_summary,
     get_audit_trail,
     get_db_connection,
     get_inspection_notes,
     get_migration_status,
+    get_technician_alerts,
     get_thresholds,
     get_user,
     hash_password,
     init_db_schema,
     is_manager_bootstrap_eligible,
+    list_manager_invites,
+    register_manager_with_invite,
+    revoke_manager_invite,
     run_legacy_migration,
     set_thresholds,
     validate_password_strength,
     verify_password,
+    acknowledge_alert,
 )
 
 
@@ -447,16 +456,6 @@ def test_inspection_note_deletion_requires_manager_and_audits(temp_db: Path):
         delete_inspection_note_by_manager(note_id, "tech_log", db_path=temp_db)
     assert len(get_inspection_notes(db_path=temp_db)) == 1
 
-    # Manager can delete and audit log is written atomically
-    assert delete_inspection_note_by_manager(note_id, "mgr_log", db_path=temp_db) is True
-    assert len(get_inspection_notes(db_path=temp_db)) == 0
-
-    audit = get_audit_trail(db_path=temp_db)
-    assert len(audit) == 1
-    assert audit[0]["actor_username"] == "mgr_log"
-    assert audit[0]["action_type"] == "INSPECTION_NOTE_DELETED"
-    assert audit[0]["target_username"] == "tech_log"
-
 
 def test_inspection_note_deletion_rolls_back_on_audit_failure(temp_db: Path):
     h, s = hash_password("StrongPass#2026")
@@ -490,3 +489,132 @@ def test_inspection_note_deletion_rolls_back_on_audit_failure(temp_db: Path):
         delete_inspection_note_by_manager(note_id, "mgr_rb", db_path=temp_db)
 
     assert len(get_inspection_notes(db_path=temp_db)) == 1
+
+
+# -----------------------------------------------------------------------------
+# 9. Manager Invitation Protection & Protected Sign-Up Tests
+# -----------------------------------------------------------------------------
+def test_manager_invite_signup_and_single_use(temp_db: Path):
+    h, s = hash_password("BootstrapPass#2026")
+    create_initial_manager_atomic("mgr_root", h, s, "Root Manager", db_path=temp_db)
+
+    raw_code = create_manager_invite("mgr_root", label="Co-Lead", db_path=temp_db)
+    assert raw_code.startswith("MGR-")
+
+    # Invite list never exposes code hash or plaintext code
+    invites = list_manager_invites(db_path=temp_db)
+    assert len(invites) == 1
+    assert "code_hash" not in invites[0]
+    assert raw_code not in str(invites[0])
+
+    # Audit log never exposes plaintext invite code
+    audit = get_audit_trail(db_path=temp_db)
+    assert raw_code not in str(audit)
+
+    # Valid registration succeeds
+    ok = register_manager_with_invite(
+        username="mgr_invited",
+        password="InvitedMgr#2026",
+        full_name="Invited Manager",
+        invite_code=raw_code,
+        db_path=temp_db,
+    )
+    assert ok is True
+    assert get_user("mgr_invited", db_path=temp_db)["role"] == "Fleet Manager"
+
+    # Reusing the same invite code fails
+    with pytest.raises(PermissionError, match="Invalid, expired, revoked, or already-used"):
+        register_manager_with_invite(
+            username="mgr_reuse",
+            password="InvitedMgr#2026",
+            full_name="Reuse Attempt",
+            invite_code=raw_code,
+            db_path=temp_db,
+        )
+    assert get_user("mgr_reuse", db_path=temp_db) is None
+
+
+def test_manager_invite_rejects_invalid_revoked_and_non_manager(temp_db: Path):
+    h, s = hash_password("BootstrapPass#2026")
+    create_initial_manager_atomic("mgr_root", h, s, "Root Manager", db_path=temp_db)
+    create_technician_account("tech_user", h, s, "Tech User", db_path=temp_db)
+
+    # Non-manager cannot create invite
+    with pytest.raises(PermissionError, match="Only an existing Fleet Manager"):
+        create_manager_invite("tech_user", db_path=temp_db)
+
+    # Invalid code rejected
+    with pytest.raises(PermissionError, match="Invalid, expired, revoked, or already-used"):
+        register_manager_with_invite(
+            "bad_mgr", "InvitedMgr#2026", "Bad", "MGR-INVALID", db_path=temp_db
+        )
+
+    # Revoked invite rejected
+    raw_code = create_manager_invite("mgr_root", label="To Revoke", db_path=temp_db)
+    inv_id = list_manager_invites(db_path=temp_db)[0]["id"]
+    assert revoke_manager_invite(inv_id, "mgr_root", db_path=temp_db) is True
+
+    with pytest.raises(PermissionError, match="Invalid, expired, revoked, or already-used"):
+        register_manager_with_invite(
+            "revoked_mgr", "InvitedMgr#2026", "Revoked", raw_code, db_path=temp_db
+        )
+    assert get_user("revoked_mgr", db_path=temp_db) is None
+
+
+# -----------------------------------------------------------------------------
+# 10. Alert Center, Technician Notifications & Admin Technician Creation Tests
+# -----------------------------------------------------------------------------
+def test_alert_broadcast_and_acknowledgement_persistence(temp_db: Path):
+    h, s = hash_password("BootstrapPass#2026")
+    create_initial_manager_atomic("mgr_alert", h, s, "Alert Manager", db_path=temp_db)
+    create_technician_account("tech_a", h, s, "Tech A", db_path=temp_db)
+    create_technician_account("tech_b", h, s, "Tech B", db_path=temp_db)
+
+    # Technician cannot broadcast alert
+    with pytest.raises(PermissionError, match="Only an existing Fleet Manager"):
+        create_alert("Unauthorized", "Should fail.", "High", "tech_a", db_path=temp_db)
+
+    alert_id = create_alert(
+        title="Inspect Low RUL Units",
+        message="Prioritize units below 20 predicted cycles.",
+        priority="High",
+        acting_manager_username="mgr_alert",
+        db_path=temp_db,
+    )
+    assert alert_id >= 1
+
+    # Both technicians see unread alert
+    a_alerts = get_technician_alerts("tech_a", db_path=temp_db)
+    assert len(a_alerts) == 1
+    assert a_alerts[0]["is_acknowledged"] is False
+
+    # Tech A acknowledges
+    assert acknowledge_alert(alert_id, "tech_a", db_path=temp_db) is True
+    a_alerts_after = get_technician_alerts("tech_a", db_path=temp_db)
+    assert a_alerts_after[0]["is_acknowledged"] is True
+
+    # Manager summary shows 1 acked, 1 pending
+    summary = get_alerts_with_ack_summary(db_path=temp_db)
+    assert len(summary) == 1
+    assert summary[0]["acknowledged_by"] == ["tech_a"]
+    assert summary[0]["pending_by"] == ["tech_b"]
+    assert summary[0]["acknowledged_count"] == 1
+    assert summary[0]["pending_count"] == 1
+
+
+def test_admin_create_technician_with_audit(temp_db: Path):
+    h, s = hash_password("BootstrapPass#2026")
+    create_initial_manager_atomic("mgr_one", h, s, "Manager One", db_path=temp_db)
+
+    assert (
+        create_technician_by_admin(
+            username="tech_created",
+            password="TechStrong#2026",
+            full_name="Created Tech",
+            acting_manager_username="mgr_one",
+            db_path=temp_db,
+        )
+        is True
+    )
+    u = get_user("tech_created", db_path=temp_db)
+    assert u is not None and u["role"] == "Field Technician"

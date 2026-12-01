@@ -106,6 +106,35 @@ def init_db_schema(db_path: Optional[Path | str] = None) -> None:
                     details TEXT,
                     timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
+
+                CREATE TABLE IF NOT EXISTS manager_invites (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    code_hash TEXT UNIQUE NOT NULL,
+                    label TEXT,
+                    created_by TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TIMESTAMP NOT NULL,
+                    used_by TEXT,
+                    used_at TIMESTAMP,
+                    is_revoked INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    priority TEXT NOT NULL CHECK(priority IN ('High', 'Medium', 'General')),
+                    created_by TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS alert_acknowledgements (
+                    alert_id INTEGER NOT NULL,
+                    technician_username TEXT NOT NULL,
+                    acknowledged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (alert_id, technician_username),
+                    FOREIGN KEY (alert_id) REFERENCES alerts(id) ON DELETE CASCADE
+                );
                 """
             )
             cols = {
@@ -1024,5 +1053,446 @@ def get_audit_trail(
             (limit,),
         )
         return [dict(r) for r in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+# -----------------------------------------------------------------------------
+# Manager Invitation Management & Protected Manager Sign-Up
+# Invitation codes are SHA-256 hashed before storage and NEVER logged.
+# -----------------------------------------------------------------------------
+def _hash_invite_code(code: str) -> str:
+    return hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
+
+
+def create_manager_invite(
+    acting_manager_username: str,
+    label: str = "",
+    expires_hours: int = 72,
+    db_path: Optional[Path | str] = None,
+) -> str:
+    """
+    Generates a single-use Manager invitation code.
+    - Verifies acting user is an existing Fleet Manager in SQLite.
+    - Stores only SHA-256 hash of the code.
+    - Logs creation to audit_trail without exposing the code.
+    Returns the plaintext code once for display to the Fleet Manager.
+    """
+    if expires_hours < 1 or expires_hours > 720:
+        raise ValueError("Invitation expiration must be between 1 and 720 hours.")
+
+    norm_acting = acting_manager_username.lower().strip()
+    raw_code = f"MGR-{secrets.token_urlsafe(9).upper()}"
+    code_hash = _hash_invite_code(raw_code)
+    clean_label = label.strip()[:80]
+
+    conn = get_db_connection(db_path=db_path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+            cursor.execute("SELECT role FROM users WHERE username = ?", (norm_acting,))
+            acting_row = cursor.fetchone()
+            if not acting_row or acting_row["role"] != "Fleet Manager":
+                raise PermissionError(
+                    "Only an existing Fleet Manager can generate Manager invitation codes."
+                )
+
+            cursor.execute(
+                """
+                INSERT INTO manager_invites (code_hash, label, created_by, expires_at)
+                VALUES (?, ?, ?, datetime('now', ?))
+                """,
+                (code_hash, clean_label, norm_acting, f"+{int(expires_hours)} hours"),
+            )
+            invite_id = cursor.lastrowid
+            cursor.execute(
+                """
+                INSERT INTO audit_trail (actor_username, action_type, target_username, details)
+                VALUES (?, 'MANAGER_INVITE_CREATED', NULL, ?)
+                """,
+                (
+                    norm_acting,
+                    f"Generated manager invite #{invite_id}"
+                    + (f" ({clean_label})" if clean_label else ""),
+                ),
+            )
+        return raw_code
+    finally:
+        conn.close()
+
+
+def list_manager_invites(
+    db_path: Optional[Path | str] = None,
+) -> List[Dict[str, Any]]:
+    """Returns Manager invitations without exposing code hashes."""
+    conn = get_db_connection(db_path=db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, label, created_by, created_at, expires_at, used_by, used_at, is_revoked
+            FROM manager_invites
+            ORDER BY id DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def revoke_manager_invite(
+    invite_id: int,
+    acting_manager_username: str,
+    db_path: Optional[Path | str] = None,
+) -> bool:
+    """Revokes an unused Manager invitation code atomically with audit logging."""
+    norm_acting = acting_manager_username.lower().strip()
+    conn = get_db_connection(db_path=db_path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+            cursor.execute("SELECT role FROM users WHERE username = ?", (norm_acting,))
+            acting_row = cursor.fetchone()
+            if not acting_row or acting_row["role"] != "Fleet Manager":
+                raise PermissionError(
+                    "Only an existing Fleet Manager can revoke invitation codes."
+                )
+
+            cursor.execute(
+                "SELECT id, used_by, is_revoked FROM manager_invites WHERE id = ?",
+                (invite_id,),
+            )
+            inv = cursor.fetchone()
+            if not inv:
+                raise ValueError(f"Invitation #{invite_id} not found.")
+            if inv["used_by"] is not None:
+                raise ValueError("Cannot revoke an invitation that has already been used.")
+            if inv["is_revoked"]:
+                raise ValueError("Invitation is already revoked.")
+
+            cursor.execute(
+                "UPDATE manager_invites SET is_revoked = 1 WHERE id = ?",
+                (invite_id,),
+            )
+            cursor.execute(
+                """
+                INSERT INTO audit_trail (actor_username, action_type, target_username, details)
+                VALUES (?, 'MANAGER_INVITE_REVOKED', NULL, ?)
+                """,
+                (norm_acting, f"Revoked manager invite #{invite_id}"),
+            )
+        return True
+    finally:
+        conn.close()
+
+
+def register_manager_with_invite(
+    username: str,
+    password: str,
+    full_name: str,
+    invite_code: str,
+    db_path: Optional[Path | str] = None,
+) -> bool:
+    """
+    Registers a Fleet Manager account ONLY with a valid, unused, unrevoked,
+    unexpired invitation code. Atomically marks the invite used and logs to audit_trail.
+    """
+    norm_username = username.lower().strip()
+    clean_name = full_name.strip()
+    clean_code = invite_code.strip()
+
+    if not clean_name:
+        raise ValueError("Full name is required.")
+    if not USERNAME_PATTERN.match(norm_username):
+        raise ValueError("Invalid username format (must be 3-50 alphanumeric, _, ., -)")
+    if not clean_code:
+        raise PermissionError("A valid Manager invitation code is required.")
+
+    pw_checks = validate_password_strength(password)
+    if not pw_checks["all_pass"]:
+        raise ValueError(
+            "Password does not meet strength requirements (min 12 chars, upper, lower, digit, special)."
+        )
+
+    code_hash = _hash_invite_code(clean_code)
+    pw_hash, salt_hex = hash_password(password)
+
+    conn = get_db_connection(db_path=db_path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT id, created_by, used_by, is_revoked,
+                       (expires_at <= CURRENT_TIMESTAMP) AS is_expired
+                FROM manager_invites
+                WHERE code_hash = ?
+                """,
+                (code_hash,),
+            )
+            inv = cursor.fetchone()
+            if not inv or inv["is_revoked"] or inv["used_by"] is not None or inv["is_expired"]:
+                raise PermissionError(
+                    "Invalid, expired, revoked, or already-used Manager invitation code."
+                )
+
+            cursor.execute(
+                """
+                INSERT INTO users (username, password_hash, salt_hex, full_name, role)
+                VALUES (?, ?, ?, ?, 'Fleet Manager')
+                """,
+                (norm_username, pw_hash, salt_hex, clean_name),
+            )
+            cursor.execute(
+                """
+                UPDATE manager_invites
+                SET used_by = ?, used_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (norm_username, inv["id"]),
+            )
+            cursor.execute(
+                """
+                INSERT INTO audit_trail (actor_username, action_type, target_username, details)
+                VALUES (?, 'MANAGER_REGISTERED_WITH_INVITE', ?, ?)
+                """,
+                (
+                    inv["created_by"],
+                    norm_username,
+                    f"Registered Fleet Manager '{norm_username}' using invite #{inv['id']}",
+                ),
+            )
+        return True
+    finally:
+        conn.close()
+
+
+def create_technician_by_admin(
+    username: str,
+    password: str,
+    full_name: str,
+    acting_manager_username: str,
+    db_path: Optional[Path | str] = None,
+) -> bool:
+    """Allows an authenticated Fleet Manager to create a Field Technician account with audit logging."""
+    norm_username = username.lower().strip()
+    norm_acting = acting_manager_username.lower().strip()
+    clean_name = full_name.strip()
+
+    if not clean_name:
+        raise ValueError("Full name is required.")
+    if not USERNAME_PATTERN.match(norm_username):
+        raise ValueError("Invalid username format (must be 3-50 alphanumeric, _, ., -)")
+
+    pw_checks = validate_password_strength(password)
+    if not pw_checks["all_pass"]:
+        raise ValueError(
+            "Password does not meet strength requirements (min 12 chars, upper, lower, digit, special)."
+        )
+
+    pw_hash, salt_hex = hash_password(password)
+    conn = get_db_connection(db_path=db_path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+            cursor.execute("SELECT role FROM users WHERE username = ?", (norm_acting,))
+            acting_row = cursor.fetchone()
+            if not acting_row or acting_row["role"] != "Fleet Manager":
+                raise PermissionError(
+                    "Only an existing Fleet Manager can create accounts from User Management."
+                )
+
+            cursor.execute(
+                """
+                INSERT INTO users (username, password_hash, salt_hex, full_name, role)
+                VALUES (?, ?, ?, ?, 'Field Technician')
+                """,
+                (norm_username, pw_hash, salt_hex, clean_name),
+            )
+            cursor.execute(
+                """
+                INSERT INTO audit_trail (actor_username, action_type, target_username, details)
+                VALUES (?, 'TECHNICIAN_CREATED', ?, ?)
+                """,
+                (norm_acting, norm_username, f"Created Field Technician account '{norm_username}'"),
+            )
+        return True
+    finally:
+        conn.close()
+
+
+# -----------------------------------------------------------------------------
+# Manager Alert Center & Technician Notifications (Persistent SQLite)
+# -----------------------------------------------------------------------------
+ALERT_PRIORITIES = ("High", "Medium", "General")
+
+
+def create_alert(
+    title: str,
+    message: str,
+    priority: str,
+    acting_manager_username: str,
+    db_path: Optional[Path | str] = None,
+) -> int:
+    """Creates a persistent Manager alert broadcast to all Field Technicians."""
+    clean_title = title.strip()
+    clean_msg = message.strip()
+    if len(clean_title) < 3 or len(clean_title) > 120:
+        raise ValueError("Alert title must be between 3 and 120 characters.")
+    if len(clean_msg) < 5 or len(clean_msg) > 1000:
+        raise ValueError("Alert message must be between 5 and 1,000 characters.")
+    if priority not in ALERT_PRIORITIES:
+        raise ValueError(f"Priority must be one of {ALERT_PRIORITIES}.")
+
+    norm_acting = acting_manager_username.lower().strip()
+    conn = get_db_connection(db_path=db_path)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+            cursor.execute("SELECT role FROM users WHERE username = ?", (norm_acting,))
+            acting_row = cursor.fetchone()
+            if not acting_row or acting_row["role"] != "Fleet Manager":
+                raise PermissionError("Only an existing Fleet Manager can broadcast alerts.")
+
+            cursor.execute(
+                """
+                INSERT INTO alerts (title, message, priority, created_by)
+                VALUES (?, ?, ?, ?)
+                """,
+                (clean_title, clean_msg, priority, norm_acting),
+            )
+            alert_id = cursor.lastrowid
+            cursor.execute(
+                """
+                INSERT INTO audit_trail (actor_username, action_type, target_username, details)
+                VALUES (?, 'ALERT_CREATED', NULL, ?)
+                """,
+                (norm_acting, f"Broadcast {priority} alert #{alert_id}: {clean_title}"),
+            )
+            return alert_id
+    finally:
+        conn.close()
+
+
+def get_alerts_with_ack_summary(
+    limit: int = 100, db_path: Optional[Path | str] = None
+) -> List[Dict[str, Any]]:
+    """
+    Returns all alerts along with delivered technician roster,
+    acknowledged technicians, and pending technicians.
+    """
+    conn = get_db_connection(db_path=db_path)
+    try:
+        tech_rows = conn.execute(
+            "SELECT username, full_name FROM users WHERE role = 'Field Technician' ORDER BY username ASC"
+        ).fetchall()
+        tech_usernames = [r["username"] for r in tech_rows]
+
+        alert_rows = conn.execute(
+            """
+            SELECT id, title, message, priority, created_by, created_at
+            FROM alerts
+            ORDER BY id DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+        ack_rows = conn.execute(
+            "SELECT alert_id, technician_username, acknowledged_at FROM alert_acknowledgements"
+        ).fetchall()
+        ack_map: Dict[int, Dict[str, str]] = {}
+        for a in ack_rows:
+            ack_map.setdefault(a["alert_id"], {})[a["technician_username"]] = a["acknowledged_at"]
+
+        results = []
+        for al in alert_rows:
+            acks = ack_map.get(al["id"], {})
+            acked_users = [u for u in tech_usernames if u in acks]
+            pending_users = [u for u in tech_usernames if u not in acks]
+            results.append(
+                {
+                    "id": al["id"],
+                    "title": al["title"],
+                    "message": al["message"],
+                    "priority": al["priority"],
+                    "created_by": al["created_by"],
+                    "created_at": al["created_at"],
+                    "total_technicians": len(tech_usernames),
+                    "acknowledged_by": acked_users,
+                    "pending_by": pending_users,
+                    "acknowledged_count": len(acked_users),
+                    "pending_count": len(pending_users),
+                }
+            )
+        return results
+    finally:
+        conn.close()
+
+
+def get_technician_alerts(
+    technician_username: str, db_path: Optional[Path | str] = None
+) -> List[Dict[str, Any]]:
+    """Returns all alerts with acknowledgement status for a specific technician."""
+    norm_tech = technician_username.lower().strip()
+    conn = get_db_connection(db_path=db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT a.id, a.title, a.message, a.priority, a.created_by, a.created_at,
+                   aa.acknowledged_at
+            FROM alerts a
+            LEFT JOIN alert_acknowledgements aa
+              ON aa.alert_id = a.id AND aa.technician_username = ?
+            ORDER BY
+                CASE WHEN aa.acknowledged_at IS NULL THEN 0 ELSE 1 END,
+                CASE a.priority WHEN 'High' THEN 0 WHEN 'Medium' THEN 1 ELSE 2 END,
+                a.id DESC
+            """,
+            (norm_tech,),
+        ).fetchall()
+        return [
+            {
+                **dict(r),
+                "is_acknowledged": r["acknowledged_at"] is not None,
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def acknowledge_alert(
+    alert_id: int,
+    technician_username: str,
+    db_path: Optional[Path | str] = None,
+) -> bool:
+    """Marks an alert as acknowledged by the given Field Technician."""
+    norm_tech = technician_username.lower().strip()
+    conn = get_db_connection(db_path=db_path)
+    try:
+        with conn:
+            user_row = conn.execute(
+                "SELECT role FROM users WHERE username = ?", (norm_tech,)
+            ).fetchone()
+            if not user_row:
+                raise ValueError("Technician account not found.")
+            alert_row = conn.execute(
+                "SELECT id FROM alerts WHERE id = ?", (alert_id,)
+            ).fetchone()
+            if not alert_row:
+                raise ValueError(f"Alert #{alert_id} not found.")
+
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO alert_acknowledgements (alert_id, technician_username)
+                VALUES (?, ?)
+                """,
+                (alert_id, norm_tech),
+            )
+        return True
     finally:
         conn.close()
