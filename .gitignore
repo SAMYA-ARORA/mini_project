@@ -22,8 +22,10 @@ models/*
 !models/scaler_lstm_fd001.pkl
 
 
-# Raw NASA dataset (keep local; do not upload to GitHub)
-data/raw/
+# Raw NASA dataset (keep training/other subsets local; include only FD001 test files for cloud demo)
+data/raw/*
+!data/raw/test_FD001.txt
+!data/raw/RUL_FD001.txt
 
 # Processed data (reproducible files can be generated again)
 data/processed/

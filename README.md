@@ -1,3 +1,13 @@
+---
+title: Turbofan RUL Dashboard
+emoji: ✈️
+colorFrom: blue
+colorTo: indigo
+sdk: streamlit
+app_file: app/dashboard.py
+pinned: false
+---
+
 # AI-Based Predictive Maintenance for Simulated Turbofan Engine Failure Prediction
 
 **NASA C-MAPSS FD001 | Remaining Useful Life (RUL) Prediction | LSTM**
